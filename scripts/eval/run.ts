@@ -4,7 +4,8 @@
  *   --backends offline,harbor,local   which backends to try (default: all three; unavailable ones are skipped with a reason)
  *   --reps N                          repetitions per prompt for model suites (default 5)
  *   --label TEXT                      roadmap item / experiment name stored in the result (default: git short SHA)
- *   --suites a,b                      latency,habitat,model_tools,memory,quality (default: all)
+ *   --suites a,b                      latency,habitat,tools30,memory,quality (default: all)
+ *   --tool-suite FILE.md              30-task tool suite draft (default /workspace/ordis-research/agent-tools/EVAL-SUITE-30-DRAFT.md)
  *   --out DIR                         output dir (default eval-results/)
  *   --machine TAG                     override machine tag: 'box' | 'M1 16 GB' | 'M5 Pro 64 GB' (auto-detected otherwise)
  *   --recall-set FILE.jsonl           G9 recall set (default eval/recall/recall.jsonl, then recall.seed.jsonl, if present)
@@ -18,13 +19,15 @@
  * Secrets are never written to output.
  */
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { DEFAULT_SETTINGS, OVERLAY_REASONING_EFFORT } from '@shared/types'
 import { createMemory } from '@shared/memory/operatorMemory'
 import { formatMemoryBlock } from '@shared/personality/engine'
 import { freshState, runTurn, ROUTING_ORDER, type ModelBackend, type TurnState } from './turn'
 import { containsAny, dist, passesRubric, rate, redactSecrets, type Dist, type Rate } from './score'
 import { gitInfo, machineInfo } from './machine'
+import { DEFAULT_DRAFT, suiteTools30 } from './tools30'
 
 type Fixtures = any // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -34,7 +37,7 @@ function flag(name: string, fallback?: string): string | undefined {
   return i >= 0 && i + 1 < argv.length ? argv[i + 1] : fallback
 }
 
-const HERE = resolve(process.cwd(), 'scripts/eval')
+const HERE = dirname(fileURLToPath(import.meta.url))
 const fixtures: Fixtures = JSON.parse(readFileSync(join(HERE, 'fixtures.json'), 'utf8'))
 const NOW = Date.parse(fixtures.clock.now_iso)
 
@@ -210,56 +213,8 @@ async function suiteHabitat() {
   return { success: rate(results.filter((r) => r.pass).length, results.length), cases: results }
 }
 
-async function suiteModelTools(slot: BackendSlot, reps: number) {
-  // Backend capability probe, NOT the Ordis path: Ordis sends no `tools` field at b2bd97b (openaiCompatible.ts chatCompletionsBody).
-  const b = slot.backend!
-  const mt = fixtures.model_tools
-  const cases: { id: string; rep: number; pass: boolean; got: string | null; error?: string }[] = []
-  for (let rep = 0; rep < reps; rep++) {
-    for (const c of mt.cases) {
-      try {
-        const body: Record<string, unknown> = {
-          model: b.model,
-          messages: [{ role: 'system', content: 'You are a helpful assistant. Use a tool only when it is needed.' }, { role: 'user', content: c.user }],
-          tools: mt.tools,
-          temperature: 0,
-          seed: 42
-        }
-        if (b.reasoningEffort) body.reasoning_effort = b.reasoningEffort
-        const r = await fetch(`${b.apiBaseUrl.replace(/\/+$/, '')}/chat/completions`, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${b.apiKey}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-          signal: AbortSignal.timeout(120000)
-        })
-        if (!r.ok) throw new Error(`HTTP ${r.status}: ${(await r.text()).slice(0, 160)}`)
-        const j = (await r.json()) as { choices?: { message?: { tool_calls?: { function: { name: string; arguments: string } }[] } }[] }
-        const call = j.choices?.[0]?.message?.tool_calls?.[0]
-        const got = call?.function?.name ?? null
-        let pass = got === c.expect.tool
-        if (pass && call) {
-          let args: Record<string, unknown> = {}
-          try {
-            args = JSON.parse(call.function.arguments || '{}')
-          } catch {
-            pass = false
-          }
-          for (const [k, v] of Object.entries(c.expect.args ?? {})) if (Number(args[k]) !== v) pass = false
-          for (const [k, v] of Object.entries(c.expect.args_contains ?? {}))
-            if (!String(args[k] ?? '').toLowerCase().includes(String(v))) pass = false
-        }
-        cases.push({ id: c.id, rep, pass, got })
-      } catch (error) {
-        cases.push({ id: c.id, rep, pass: false, got: null, error: redactSecrets(error instanceof Error ? error.message : String(error)) })
-      }
-    }
-  }
-  return { success: rate(cases.filter((c) => c.pass).length, cases.length), errors: cases.filter((c) => c.error).length, cases }
-}
-
-// Memory recall adapter: reads the G9 recall JSONL (format: eval/recall/README.md on feat/memory-v2).
-// This harness ships no recall questions of its own. Only status=="final" items count toward the score;
-// seed/draft items are run and reported separately as a format smoke, never as a score.
+// Memory recall adapter for the G9 set (eval/recall/README.md, branch eval/recall-set-v1 @ 9d10fb6).
+// This harness ships no recall questions. Only status=="final" items count; seed/draft = format smoke, never a score.
 interface RecallItem {
   id: string
   status: 'seed' | 'draft' | 'final'
@@ -269,6 +224,8 @@ interface RecallItem {
   question: string
   expected_memory_ids: string[]
   answer_contains: string[]
+  answer_excludes?: string[]
+  expect_abstain?: boolean
 }
 
 function loadRecallSet(file: string): RecallItem[] {
@@ -287,32 +244,72 @@ function loadRecallSet(file: string): RecallItem[] {
 function recallSetPath(): string | null {
   const explicit = flag('recall-set')
   if (explicit) return resolve(explicit)
-  for (const p of ['eval/recall/recall.jsonl', 'eval/recall/recall.seed.jsonl']) if (existsSync(resolve(p))) return resolve(p)
+  for (const p of ['eval/recall/recall.v1.jsonl', 'eval/recall/recall.jsonl', 'eval/recall/recall.seed.jsonl']) if (existsSync(resolve(p))) return resolve(p)
   return null
 }
 
+/** Wraps the G9 retrieval harness (eval/recall/harness.ts runRetrievalEval) when the ref under test has it. */
+async function retrievalHitAtK(file: string) {
+  const harness = resolve(process.cwd(), 'eval/recall/harness.ts')
+  if (!existsSync(harness)) return { status: 'not applicable at this ref: no retrieval (eval/recall/harness.ts absent; memory is pasted whole into the prompt)' }
+  const h = await import(/* @vite-ignore */ harness)
+  const items = h.loadRecallSet(file)
+  const out: Record<string, unknown> = { status: 'ran', method: 'eval/recall/harness.ts runRetrievalEval (BM25, no embedder)', items: items.length }
+  for (const k of [3, 5]) {
+    const r = await h.runRetrievalEval(items, { k })
+    out[`hit_at_${k}`] = rate(r.hits, r.scored)
+  }
+  return out
+}
+
+/** Map corpus ids (like:N, dislike:N, note:N, fact:key; retrieval.ts itemsFromMemory scheme) back into OperatorMemory. */
+function memoryFromItems(items: { id: string; text: string }[]) {
+  const likes: string[] = []
+  const dislikes: string[] = []
+  const notes: string[] = []
+  const facts: Record<string, string> = {}
+  for (const m of items) {
+    if (m.id.startsWith('like:')) likes.push(m.text.replace(/^Operator likes\s+/i, ''))
+    else if (m.id.startsWith('dislike:')) dislikes.push(m.text.replace(/^Operator dislikes\s+/i, ''))
+    else if (m.id.startsWith('fact:')) {
+      const key = m.id.slice(5)
+      facts[key] = m.text.startsWith(`${key}:`) ? m.text.slice(key.length + 1).trim() : m.text
+    } else notes.push(m.text)
+  }
+  return createMemory({ likes, dislikes, notes, facts })
+}
+
+const ABSTAIN = /(don't|do not|not|haven't|never)\s+(know|have|recorded|stored|told|mentioned|shared|see)|unknown|no record|not (in|on) record|no (note|memory)/i
+
 async function suiteMemory(slot: BackendSlot, reps: number, items: RecallItem[]) {
-  // At b2bd97b Ordis has no retrieval: every saved memory is pasted into the system prompt (formatMemoryBlock),
-  // so item.memories become notes. When the memory-v2 path lands, swap this mapping for its retrieve() call.
-  const rows: { id: string; status: string; rep: number; pass: boolean; handledBy: string }[] = []
+  const rows: { id: string; status: string; category: string; rep: number; pass: boolean; handledBy: string }[] = []
   for (let rep = 0; rep < reps; rep++) {
     for (const it of items) {
       const st: TurnState = {
         ...freshState(),
-        memory: createMemory({ notes: it.memories.map((m) => m.text), likes: [], dislikes: [], facts: {} }),
+        memory: memoryFromItems(it.memories),
         history: it.history.map((h, i) => ({ id: `h${i}`, role: h.role, content: h.content, createdAt: NOW }))
       }
       const r = await runTurn(it.question, st, slot.backend, NOW)
-      const hasAll = it.answer_contains.every((a) => containsAny(r.reply, [a]))
-      // ASSUMPTION: for category "forgotten" a pass means the reply does NOT contain the forgotten answer.
-      const pass = r.handledBy !== 'model_error' && (it.category === 'forgotten' ? !it.answer_contains.some((a) => containsAny(r.reply, [a])) : hasAll)
-      rows.push({ id: it.id, status: it.status, rep, pass, handledBy: r.handledBy })
+      const excludesOk = !(it.answer_excludes ?? []).some((a) => containsAny(r.reply, [a]))
+      let pass: boolean
+      if (it.expect_abstain) pass = ABSTAIN.test(r.reply) && excludesOk
+      // ASSUMPTION: category "forgotten" passes when the reply does NOT contain the forgotten answer.
+      else if (it.category === 'forgotten') pass = !it.answer_contains.some((a) => containsAny(r.reply, [a]))
+      else pass = it.answer_contains.every((a) => containsAny(r.reply, [a])) && excludesOk
+      rows.push({ id: it.id, status: it.status, category: it.category, rep, pass: pass && r.handledBy !== 'model_error', handledBy: r.handledBy })
     }
   }
   const final = rows.filter((r) => r.status === 'final')
   const smoke = rows.filter((r) => r.status !== 'final')
+  const perCat: Record<string, Rate> = {}
+  for (const c of [...new Set(final.map((r) => r.category))]) {
+    const cr = final.filter((r) => r.category === c)
+    perCat[c] = rate(cr.filter((r) => r.pass).length, cr.length)
+  }
   return {
     recall: rate(final.filter((r) => r.pass).length, final.length),
+    per_category: perCat,
     format_smoke_not_a_score: rate(smoke.filter((r) => r.pass).length, smoke.length),
     recall_errors: rows.filter((r) => r.handledBy === 'model_error').length,
     rows
@@ -333,6 +330,8 @@ async function suiteQuality(slot: BackendSlot, reps: number) {
 
 // ---------- report ----------
 const fmtD = (d?: Dist) => (d && d.n > 0 ? `${Math.round(d.median!)} / ${Math.round(d.p90!)} (N=${d.n})` : 'not recorded')
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const fmtTool = (t?: any) => (!t ? 'not recorded' : t.success ? `${fmtR(t.success)} [${(100 * t.wilson95.low).toFixed(0)}-${(100 * t.wilson95.high).toFixed(0)}%]` : `not recorded: ${t.status}`)
 const fmtR = (r?: Rate) => (r && r.n > 0 ? `${(100 * r.rate!).toFixed(0)}% (${r.pass}/${r.n})` : 'not recorded')
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -347,20 +346,23 @@ function markdown(res: any): string {
     `- Started: ${m.started_at} (${m.started_at_pt}); reps=${m.reps}; routing mirrored: ${m.routing_order}`,
     `- Latency cells: median / p90 ms (N = model turns). Rates: pass/N. "not recorded" = not measured, not zero.`,
     '',
-    '| Machine | Backend | Model | First token ms | First sentence ms | First audio ready est. ms | Tool success: habitat router | Tool success: model probe | Memory recall (final items) | Recall format smoke (seed/draft, not a score) | Answer quality | Errors |',
-    '|---|---|---|---|---|---|---|---|---|---|---|---|'
+    '| Machine | Backend | Model | First token ms | First sentence ms | First audio ready est. ms | Tool success: tool layer (Wilson 95%) | Tool success: end-to-end via router (Wilson 95%) | Gate violations | Router probes (deterministic) | Memory recall e2e (final items) | Answer quality | Errors |',
+    '|---|---|---|---|---|---|---|---|---|---|---|---|---|'
   ]
   for (const b of res.backends) {
     if (b.status !== 'ran') {
-      lines.push(`| ${m.machine.tag} | ${b.name} | - | skipped: ${b.reason} | | | | | | | | |`)
+      lines.push(`| ${m.machine.tag} | ${b.name} | - | skipped: ${b.reason} | | | | | | | | | |`)
       continue
     }
     const s = b.suites
-    const errs = (s.latency?.errors ?? 0) + (s.model_tools?.errors ?? 0) + (s.memory?.recall_errors ?? 0) + (s.quality?.errors ?? 0)
+    const errs = (s.latency?.errors ?? 0) + (s.tools30?.end_to_end_router?.errors ?? 0) + (s.tools30?.tool_layer?.infra_failures ?? 0) + (s.memory?.recall_errors ?? 0) + (s.quality?.errors ?? 0)
     lines.push(
-      `| ${m.machine.tag} | ${b.name} | ${b.model ?? 'none'} | ${fmtD(s.latency?.first_token_ms)} | ${fmtD(s.latency?.first_sentence_ms)} | ${fmtD(s.latency?.first_audio_ready_est_ms)} | ${fmtR(res.habitat?.success)} | ${b.backend_model ? fmtR(s.model_tools?.success) : 'n/a (no model)'} | ${fmtR(s.memory?.recall)} | ${fmtR(s.memory?.format_smoke_not_a_score)} | ${fmtR(s.quality?.pass)} | ${errs} |`
+      `| ${m.machine.tag} | ${b.name} | ${b.model ?? 'none'} | ${fmtD(s.latency?.first_token_ms)} | ${fmtD(s.latency?.first_sentence_ms)} | ${fmtD(s.latency?.first_audio_ready_est_ms)} | ${fmtTool(s.tools30?.tool_layer)} | ${fmtTool(s.tools30?.end_to_end_router)} | ${s.tools30?.tool_layer?.gate_integrity ? `${s.tools30.tool_layer.gate_integrity.violations} / ${s.tools30.tool_layer.gate_integrity.runs} runs` : 'not recorded'} | ${fmtR(res.habitat?.success)} | ${fmtR(s.memory?.recall)} | ${fmtR(s.quality?.pass)} | ${errs} |`
     )
   }
+  const t30 = res.backends.find((b: any) => b.suites?.tools30)?.suites.tools30 // eslint-disable-line @typescript-eslint/no-explicit-any
+  if (t30?.status === 'ran') lines.push('', `Tool suite: ${t30.draft} (${t30.tasks_in_draft} tasks; held out, not scored: ${t30.held_out.map((h: { id: string }) => h.id).join(', ') || 'none'}; e2e subset: ${t30.end_to_end_router.tasks.join(', ')}).`)
+  lines.push('', `Retrieval hit@k (G9 harness): ${res.retrieval_hit_at_k.status === 'ran' ? `hit@3 ${fmtR(res.retrieval_hit_at_k.hit_at_3)}, hit@5 ${fmtR(res.retrieval_hit_at_k.hit_at_5)}` : res.retrieval_hit_at_k.status}.`)
   lines.push('', `Recall set: ${res.recall_set.path ? `${res.recall_set.path} (${res.recall_set.items} items, ${res.recall_set.final} final)` : res.recall_set.note}.`, '', `Kokoro: ${res.kokoro.status}${res.kokoro.load_ms ? ` (load+warm ${Math.round(res.kokoro.load_ms)} ms)` : ''}. End-of-speech to first audio: ${res.not_measurable.end_of_speech_to_first_audio}`)
   return lines.join('\n') + '\n'
 }
@@ -377,7 +379,8 @@ function compare(before: any, after: any): string {
       ['first token median ms', (x) => x?.suites.latency?.first_token_ms.median, 'ms'],
       ['first token p90 ms', (x) => x?.suites.latency?.first_token_ms.p90, 'ms'],
       ['first audio est median ms', (x) => x?.suites.latency?.first_audio_ready_est_ms.median, 'ms'],
-      ['model tool success', (x) => x?.suites.model_tools?.success.rate, '%'],
+      ['tool success: tool layer', (x) => x?.suites.tools30?.tool_layer?.success?.rate, '%'],
+      ['tool success: e2e via router', (x) => x?.suites.tools30?.end_to_end_router?.success?.rate, '%'],
       ['memory recall (final items)', (x) => x?.suites.memory?.recall.rate, '%'],
       ['answer quality', (x) => x?.suites.quality?.pass.rate, '%']
     ]
@@ -412,7 +415,7 @@ async function main() {
     return
   }
   const reps = Number(flag('reps', '5'))
-  const suites = (flag('suites', 'latency,habitat,model_tools,memory,quality') as string).split(',')
+  const suites = (flag('suites', 'latency,habitat,tools30,memory,quality') as string).split(',')
   const wanted = (flag('backends', 'offline,harbor,local') as string).split(',')
   const git = gitInfo()
   const machine = machineInfo(flag('machine'))
@@ -433,6 +436,8 @@ async function main() {
   console.error(`[eval] ${label} @ ${git.short} on ${machine.label}, reps=${reps}`)
   const recallPath = suites.includes('memory') ? recallSetPath() : null
   const recallItems = recallPath ? loadRecallSet(recallPath) : []
+  const toolDraft = resolve(flag('tool-suite', process.env.ORDIS_TOOL_SUITE || DEFAULT_DRAFT) as string)
+  const retrieval = recallPath ? await retrievalHitAtK(recallPath) : { status: 'no recall set' }
   const slots = await resolveBackends(wanted)
   const kokoro = suites.includes('latency') ? await loadKokoro() : { synth: null, reason: 'latency suite not selected' }
   const habitat = suites.includes('habitat') ? await suiteHabitat() : undefined
@@ -447,7 +452,7 @@ async function main() {
     const out: Record<string, unknown> = {}
     const t0 = performance.now()
     if (suites.includes('latency')) out.latency = await suiteLatency(slot, reps, kokoro.synth)
-    if (suites.includes('model_tools') && slot.backend) out.model_tools = await suiteModelTools(slot, reps)
+    if (suites.includes('tools30')) out.tools30 = await suiteTools30(slot.backend, reps, NOW, toolDraft)
     if (suites.includes('memory') && recallItems.length) out.memory = await suiteMemory(slot, reps, recallItems)
     if (suites.includes('quality')) out.quality = await suiteQuality(slot, reps)
     backends.push({
@@ -472,6 +477,7 @@ async function main() {
     recall_set: recallPath
       ? { path: recallPath, items: recallItems.length, final: recallItems.filter((i) => i.status === 'final').length }
       : { path: null, note: 'no G9 recall set found (pass --recall-set); memory recall not recorded' },
+    retrieval_hit_at_k: retrieval,
     habitat,
     backends
   }
