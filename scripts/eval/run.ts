@@ -9,6 +9,7 @@
  *   --out DIR                         output dir (default eval-results/)
  *   --machine TAG                     override machine tag: 'box' | 'M1 16 GB' | 'M5 Pro 64 GB' (auto-detected otherwise)
  *   --recall-set FILE.jsonl           G9 recall set (default eval/recall/recall.jsonl, then recall.seed.jsonl, if present)
+ *   --note TEXT                       free-text run conditions (e.g. local server flags) stored in the result
  *   --baseline FILE.json              also print a before/after table against an earlier result
  *   --compare BEFORE.json AFTER.json  only compare two earlier results, no run
  *
@@ -344,6 +345,7 @@ function markdown(res: any): string {
     `- Git: HEAD ${m.git.sha}${m.git.dirty ? ' (dirty)' : ''} on ${m.git.branch}; app code (src/, personality/) at ${m.git.app_code_sha}; fixtures v${m.fixtures_version}`,
     `- Command: \`${m.command}\``,
     `- Started: ${m.started_at} (${m.started_at_pt}); reps=${m.reps}; routing mirrored: ${m.routing_order}`,
+    ...(m.note ? [`- Note: ${m.note}`] : []),
     `- Latency cells: median / p90 ms (N = model turns). Rates: pass/N. "not recorded" = not measured, not zero.`,
     '',
     '| Machine | Backend | Model | First token ms | First sentence ms | First audio ready est. ms | Tool success: tool layer (Wilson 95%) | Tool success: end-to-end via router (Wilson 95%) | Gate violations | Router probes (deterministic) | Memory recall e2e (final items) | Answer quality | Errors |',
@@ -429,6 +431,7 @@ async function main() {
     reps,
     seed_note: 'Ordis sends no seed (chatCompletionsBody); model-tool probe sends seed 42, temperature 0. Fixed prompts in scripts/eval/fixtures.json.',
     fixtures_version: fixtures.version,
+    note: flag('note') ?? null,
     routing_order: ROUTING_ORDER,
     started_at: started.toISOString(),
     started_at_pt: started.toLocaleString('en-US', { timeZone: 'America/Los_Angeles', hour12: false }) + ' PT'
