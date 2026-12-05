@@ -146,13 +146,13 @@ describe('recency runs off createdAt', () => {
   })
 
   it('new items are stamped at save time; forgotten items lose their metadata', () => {
-    let m = stampMemory(createMemory({ notes: ['a'], updatedAt: 10, itemMeta: {} }))
-    m = rememberNote(m, 'b')
+    let m = stampMemory(createMemory({ notes: ['alpha'], updatedAt: 10, itemMeta: {} }))
+    m = rememberNote(m, 'beta')
     const saved = parseMemoryJson(serializeMemoryJson(m))
-    expect(saved.itemMeta?.[memoryItemKey('note', 'a')]?.createdAt).toBe(10)
-    expect(saved.itemMeta?.[memoryItemKey('note', 'b')]?.createdAt).toBe(m.updatedAt)
-    const forgot = forgetFromUtterance(saved, 'forget a').memory
-    expect(Object.keys(parseMemoryJson(serializeMemoryJson(forgot)).itemMeta ?? {})).toEqual([memoryItemKey('note', 'b')])
+    expect(saved.itemMeta?.[memoryItemKey('note', 'alpha')]?.createdAt).toBe(10)
+    expect(saved.itemMeta?.[memoryItemKey('note', 'beta')]?.createdAt).toBe(m.updatedAt)
+    const forgot = forgetFromUtterance(saved, 'forget alpha').memory
+    expect(Object.keys(parseMemoryJson(serializeMemoryJson(forgot)).itemMeta ?? {})).toEqual([memoryItemKey('note', 'beta')])
   })
 
   it('a changed fact value gets a new createdAt', () => {

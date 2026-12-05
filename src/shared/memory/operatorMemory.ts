@@ -1,4 +1,4 @@
-import { DEFAULT_MEMORY, type MemoryItemMeta, type OperatorMemory } from '../types'
+import { DEFAULT_MEMORY, type ForgottenMemoryItem, type LastForgotten, type MemoryItemMeta, type OperatorMemory } from '../types'
 
 const REMEMBER_PATTERNS: { test: RegExp; apply: (memory: OperatorMemory, match: RegExpExecArray) => void }[] =
   [
@@ -53,7 +53,21 @@ export function createMemory(partial?: Partial<OperatorMemory>): OperatorMemory 
     addressAs: partial?.addressAs ?? DEFAULT_MEMORY.addressAs,
     updatedAt: partial?.updatedAt ?? Date.now(),
     // A brand-new memory is v2 from the start; a partial without itemMeta (e.g. parsed v1) stays legacy.
-    ...(partial === undefined ? { itemMeta: {} } : partial.itemMeta ? { itemMeta: { ...partial.itemMeta } } : {})
+    ...(partial === undefined ? { itemMeta: {} } : partial.itemMeta ? { itemMeta: { ...partial.itemMeta } } : {}),
+    ...(partial?.lastForgotten ? { lastForgotten: copyLastForgotten(partial.lastForgotten) } : {})
+  }
+}
+
+function copyLastForgotten(batch: LastForgotten): LastForgotten {
+  return {
+    items: batch.items.map((item) => ({
+      kind: item.kind,
+      text: item.text,
+      ...(item.factKey ? { factKey: item.factKey } : {}),
+      ...(item.meta ? { meta: { ...item.meta } } : {})
+    })),
+    forgottenAt: batch.forgottenAt,
+    utterance: batch.utterance
   }
 }
 
@@ -153,118 +167,360 @@ export function summarizeMemory(memory: OperatorMemory): string {
   return bits.join(' · ')
 }
 
-function matchesForgetNeedle(value: string, needle: string): boolean {
-  const hay = value.toLowerCase()
-  const n = needle.toLowerCase()
-  if (!hay || !n) return false
-  return hay.includes(n) || n.includes(hay)
-}
-
 /** Fold typographic apostrophes so "don’t" and "don't" and "dont" match the same phrases. */
 export function foldApostrophes(text: string): string {
   return text.replace(/[\u2018\u2019\u201B\u02BC]/g, "'")
 }
 
-/** "Don't let me forget …" is a reminder/remember phrasing, not a memory-forget command. */
+/**
+ * "Don't / do not / never let me forget …" is a reminder or remember phrasing, not a memory-forget
+ * command. (F-3: "never" was previously missing and those phrases could delete notes.)
+ */
 export function isDontLetMeForget(text: string): boolean {
-  return /\b(?:do\s+not|don'?t)\s+let\s+me\s+forget\b/i.test(foldApostrophes(text))
+  return /\b(?:do\s+not|don'?t|never)\s+let\s+me\s+forget\b/i.test(foldApostrophes(text))
+}
+
+const FORGET_TASK_KIND_RE =
+  /\bforget(?:\s+about)?\s+(?:the\s+)?(timer|reminder)s?(?:\s+(?:to|for|about)\s+(.+))?$/i
+const FORGET_NAMED_TASK_RE =
+  /\bforget(?:\s+about)?\s+(?:the\s+)?(?!timer\b|reminder\b)(.+?)\s+(timer|reminder)s?\b/i
+
+/**
+ * "Forget about the reminder to …" / "forget the call mom reminder" names a foundry task, not a
+ * habitat note (F-2). Those phrases must not run the memory-delete path.
+ */
+export function isForgetTaskQuery(text: string): boolean {
+  if (isDontLetMeForget(text)) return false
+  const folded = foldApostrophes(text)
+  if (/\bdon'?t forget\b/i.test(folded)) return false
+  return FORGET_TASK_KIND_RE.test(folded) || FORGET_NAMED_TASK_RE.test(folded)
+}
+
+export function forgetTaskTarget(text: string): { kind: 'timer' | 'reminder'; name: string } | null {
+  if (!isForgetTaskQuery(text)) return null
+  const folded = foldApostrophes(text)
+  const byKind = FORGET_TASK_KIND_RE.exec(folded)
+  if (byKind?.[1]) {
+    const kind = byKind[1].toLowerCase().startsWith('timer') ? 'timer' : 'reminder'
+    const name = stripForgetScaffold(clean(byKind[2] ?? '')).toLowerCase()
+    return { kind, name }
+  }
+  const named = FORGET_NAMED_TASK_RE.exec(folded)
+  if (named?.[1] && named[2]) {
+    const kind = named[2].toLowerCase().startsWith('timer') ? 'timer' : 'reminder'
+    const name = stripForgetScaffold(clean(named[1])).toLowerCase()
+    return { kind, name }
+  }
+  return null
 }
 
 export function isForgetQuery(text: string): boolean {
   const folded = foldApostrophes(text)
   if (/\bdon'?t forget\b/i.test(folded)) return false
   if (isDontLetMeForget(text)) return false
+  if (isForgetTaskQuery(text)) return false
   return /\b(?:forget(?:\s+that)?|don'?t\s+remember|clear\s+(?:the\s+)?(?:note|memory|fact)(?:\s+about)?)\b/i.test(
     folded
   )
+}
+
+const WEAK_NEEDLES = new Set([
+  'it',
+  'that',
+  'this',
+  'them',
+  'those',
+  'these',
+  'something',
+  'stuff',
+  'thing',
+  'one',
+  'a',
+  'an',
+  'the',
+  'my',
+  'me',
+  'him',
+  'her',
+  'us',
+  'you'
+])
+
+function escapeRe(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/** Whole-phrase match; a short pronoun like "it" must not match "item" or fact key "city" (F-4). */
+export function matchesForgetNeedle(value: string, needle: string): boolean {
+  const hay = value.toLowerCase().trim()
+  const n = needle.toLowerCase().trim()
+  if (!hay || !n) return false
+  if (hay === n) return true
+  return new RegExp(`(?:^|\\b)${escapeRe(n)}(?:\\b|$)`, 'i').test(hay)
+}
+
+function isWeakNeedle(needle: string): boolean {
+  return WEAK_NEEDLES.has(needle.toLowerCase().trim())
+}
+
+function stripForgetScaffold(needle: string): string {
+  let n = clean(needle)
+  for (let i = 0; i < 3; i++) {
+    n = n.replace(/^(?:that|the|a|an|my|this|about)\s+/i, '')
+  }
+  n = n.replace(/^(?:likes?|dislikes?|notes?|memor(?:y|ies)|facts?)(?:\s+(?:about|of|regarding))?\s+/i, '')
+  n = n.replace(/^(?:that|the|a|an|my|this|about)\s+/i, '')
+  return clean(n)
 }
 
 function extractForgetNeedle(text: string): string {
   const like = /\b(?:forget(?:\s+that)?|don'?t\s+remember)(?:\s+that)?\s+i\s+(?:like|love|enjoy)\s+([^.!?]+)/i.exec(
     text
   )
-  if (like) return clean(like[1])
+  if (like) return stripForgetScaffold(like[1])
 
   const dislike =
     /\b(?:forget(?:\s+that)?|don'?t\s+remember)(?:\s+that)?\s+i\s+(?:dislike|hate|can'?t stand)\s+([^.!?]+)/i.exec(
       text
     )
-  if (dislike) return clean(dislike[1])
+  if (dislike) return stripForgetScaffold(dislike[1])
 
   const work = /\b(?:forget(?:\s+that)?|don'?t\s+remember)(?:\s+that)?\s+i\s+work\s+([^.!?]+)/i.exec(text)
-  if (work) return clean(work[1])
+  if (work) return stripForgetScaffold(work[1])
 
   const clearNote = /\bclear\s+(?:the\s+)?(?:note|memory|fact)(?:\s+about)?\s+(.+)/i.exec(text)
-  if (clearNote) {
-    return clean(clearNote[1]).replace(/^(?:that|the|a|an|my|this|about)\s+/i, '')
-  }
+  if (clearNote) return stripForgetScaffold(clearNote[1])
 
   const forget = /\b(?:forget(?:\s+that)?|don'?t\s+remember)\s+(.+)/i.exec(text)
   if (forget) {
-    return clean(forget[1])
-      .replace(/^(?:that|the|a|an|my|this|about)\s+/i, '')
-      .replace(/^i\s+(?:like|love|enjoy|dislike|hate|can'?t stand|work)\s+/i, '')
+    return stripForgetScaffold(
+      clean(forget[1]).replace(/^i\s+(?:like|love|enjoy|dislike|hate|can'?t stand|work)\s+/i, '')
+    )
   }
 
   return ''
 }
 
-export function forgetFromUtterance(
-  memory: OperatorMemory,
-  text: string
-): { memory: OperatorMemory; removed: string[] } {
-  // Only real forget commands may delete. "Don't let me forget …" and other non-forget
-  // phrases are a no-op even if a caller skips isForgetQuery.
-  if (!isForgetQuery(text)) {
-    return { memory: createMemory(memory), removed: [] }
-  }
-  const next = createMemory(memory)
-  const needle = extractForgetNeedle(text)
-  const removed: string[] = []
-  if (!needle) {
-    return { memory: next, removed }
-  }
+export type ForgetDisposition = 'deleted' | 'needs-confirm' | 'none'
 
-  const keepLikes: string[] = []
-  for (const value of next.likes) {
-    if (matchesForgetNeedle(value, needle)) removed.push(value)
-    else keepLikes.push(value)
-  }
-  next.likes = keepLikes
+export interface ForgetResult {
+  memory: OperatorMemory
+  removed: string[]
+  disposition: ForgetDisposition
+  candidates: ForgottenMemoryItem[]
+  needle: string
+}
 
-  const keepDislikes: string[] = []
-  for (const value of next.dislikes) {
-    if (matchesForgetNeedle(value, needle)) removed.push(value)
-    else keepDislikes.push(value)
+export function collectForgetCandidates(memory: OperatorMemory, needle: string): ForgottenMemoryItem[] {
+  const out: ForgottenMemoryItem[] = []
+  if (!needle) return out
+  for (const value of memory.likes) {
+    if (matchesForgetNeedle(value, needle)) out.push({ kind: 'like', text: value })
   }
-  next.dislikes = keepDislikes
-
-  const keepNotes: string[] = []
-  for (const value of next.notes) {
-    if (matchesForgetNeedle(value, needle)) removed.push(value)
-    else keepNotes.push(value)
+  for (const value of memory.dislikes) {
+    if (matchesForgetNeedle(value, needle)) out.push({ kind: 'dislike', text: value })
   }
-  next.notes = keepNotes
-
-  for (const [key, value] of Object.entries(next.facts)) {
+  for (const value of memory.notes) {
+    if (matchesForgetNeedle(value, needle)) out.push({ kind: 'note', text: value })
+  }
+  for (const [key, value] of Object.entries(memory.facts)) {
     if (matchesForgetNeedle(key, needle) || matchesForgetNeedle(value, needle)) {
-      removed.push(value)
-      delete next.facts[key]
+      out.push({ kind: 'fact', text: value, factKey: key })
     }
   }
+  return out
+}
 
-  next.updatedAt = Date.now()
+function isConfidentForget(needle: string, candidates: ForgottenMemoryItem[]): boolean {
+  if (candidates.length !== 1) return false
+  if (isWeakNeedle(needle)) return false
+  const [candidate] = candidates
+  if (!candidate) return false
+  if (candidate.text.toLowerCase() === needle.toLowerCase()) return true
+  if (candidate.kind === 'fact' && candidate.factKey?.toLowerCase() === needle.toLowerCase()) return true
+  // Unique whole-phrase containment is confident only when the needle is specific (not a short pronoun).
+  return needle.trim().length >= 3
+}
+
+function itemMetaFor(memory: OperatorMemory, item: ForgottenMemoryItem): MemoryItemMeta | undefined {
+  const key = memoryItemKey(item.kind, item.text, item.factKey)
+  const meta = memory.itemMeta?.[key]
+  return meta ? { ...meta } : undefined
+}
+
+/** Apply a specific candidate list. Used for confident auto-deletes and confirmed forgets. */
+export function applyForgetItems(
+  memory: OperatorMemory,
+  items: readonly ForgottenMemoryItem[],
+  utterance: string,
+  now = Date.now()
+): { memory: OperatorMemory; removed: string[] } {
+  const next = createMemory(memory)
+  const snapshot: ForgottenMemoryItem[] = []
+  const removed: string[] = []
+  for (const item of items) {
+    const meta = itemMetaFor(next, item)
+    if (item.kind === 'like') {
+      if (!next.likes.includes(item.text)) continue
+      next.likes = next.likes.filter((value) => value !== item.text)
+    } else if (item.kind === 'dislike') {
+      if (!next.dislikes.includes(item.text)) continue
+      next.dislikes = next.dislikes.filter((value) => value !== item.text)
+    } else if (item.kind === 'note') {
+      if (!next.notes.includes(item.text)) continue
+      next.notes = next.notes.filter((value) => value !== item.text)
+    } else if (item.kind === 'fact' && item.factKey && next.facts[item.factKey] === item.text) {
+      delete next.facts[item.factKey]
+    } else {
+      continue
+    }
+    snapshot.push({ ...item, ...(meta ? { meta } : {}) })
+    removed.push(item.text)
+  }
+  if (snapshot.length === 0) return { memory: createMemory(memory), removed: [] }
+  next.updatedAt = now
+  next.lastForgotten = { items: snapshot, forgottenAt: now, utterance }
   return { memory: next, removed }
+}
+
+export function forgetFromUtterance(
+  memory: OperatorMemory,
+  text: string,
+  now = Date.now()
+): ForgetResult {
+  // Only real forget commands may delete. "Don't / never let me forget …" and reminder-task
+  // phrases are a no-op even if a caller skips isForgetQuery.
+  const empty: ForgetResult = { memory: createMemory(memory), removed: [], disposition: 'none', candidates: [], needle: '' }
+  if (!isForgetQuery(text)) return empty
+  const needle = extractForgetNeedle(text)
+  if (!needle) return { ...empty, needle }
+  const candidates = collectForgetCandidates(memory, needle).map((item) => ({
+    ...item,
+    ...(itemMetaFor(memory, item) ? { meta: itemMetaFor(memory, item) } : {})
+  }))
+  if (candidates.length === 0) return { ...empty, needle }
+  if (!isConfidentForget(needle, candidates)) {
+    return { memory: createMemory(memory), removed: [], disposition: 'needs-confirm', candidates, needle }
+  }
+  const applied = applyForgetItems(memory, candidates, text, now)
+  return { ...applied, disposition: 'deleted', candidates, needle }
+}
+
+export function describeForgotten(item: ForgottenMemoryItem): string {
+  if (item.kind === 'like') return `that you like ${item.text}`
+  if (item.kind === 'dislike') return `that you dislike ${item.text}`
+  if (item.kind === 'fact') {
+    if (item.factKey === 'work') return `that you work ${item.text}`
+    if (item.factKey) return `${item.factKey}: ${item.text}`
+  }
+  return `the note about ${item.text}`
 }
 
 export function forgetReply(removed: string[]): string {
   if (removed.length === 0) {
     return 'Ordis holds no matching habitat note to clear, Operator.'
   }
+  const undo = ' Say "undo" if that was a mistake.'
   if (removed.length === 1) {
-    return `Forgotten, Operator. Ordis has released the note about ${removed[0]}.`
+    return `Forgotten, Operator. Ordis has released the note about ${removed[0]}.${undo}`
   }
-  return 'Forgotten, Operator. Ordis has released those matching habitat notes.'
+  return `Forgotten, Operator. Ordis has released those matching habitat notes.${undo}`
+}
+
+export function forgetConfirmPrompt(candidates: readonly ForgottenMemoryItem[]): string {
+  const what = candidates.map(describeForgotten).join('; ')
+  if (candidates.length === 1) {
+    return `Ordis is not sure that should be forgotten, Operator. Shall Ordis forget ${what}? Say "yes" or "keep it".`
+  }
+  return `That could match more than one habitat note, Operator: ${what}. Say "yes" to forget those, or "keep them".`
+}
+
+export interface PendingForgetConfirm {
+  needle: string
+  candidates: ForgottenMemoryItem[]
+  utterance: string
+}
+
+const FORGET_CONFIRM =
+  /^\s*(?:yes(?:[,.]?\s*(?:please|forget(?:\s+(?:it|that|them|those))?)?)?|forget(?:\s+(?:it|that|them|those|all))?|delete(?:\s+(?:it|that|them|those|all))?|confirm(?:\s+(?:it|that)?)?)\s*[.!]?\s*$/i
+const FORGET_REJECT =
+  /^\s*(?:no(?:[,.]?\s*(?:thanks|thank you|keep(?:\s+(?:it|that|them))?)?)?|keep(?:\s+(?:it|that|them|those))?|don'?t(?:\s+forget)?|never mind|nevermind)\s*[.!]?\s*$/i
+
+export function isConfirmForgetQuery(text: string): boolean {
+  return FORGET_CONFIRM.test(foldApostrophes(text))
+}
+
+export function isRejectForgetQuery(text: string): boolean {
+  return FORGET_REJECT.test(foldApostrophes(text))
+}
+
+export function isUndoForgetQuery(text: string): boolean {
+  return /^\s*(?:please\s+)?(?:undo(?:\s+(?:that|the\s+)?forget(?:ting)?)?|restore(?:\s+(?:that|it|those|the\s+last\s+note)?)?)\s*[.!]?\s*$/i.test(
+    foldApostrophes(text)
+  )
+}
+
+export function handleForgetConfirmTurn(
+  text: string,
+  memory: OperatorMemory,
+  pending: PendingForgetConfirm | undefined,
+  now = Date.now()
+): { memory: OperatorMemory; pending: PendingForgetConfirm | undefined; handled: boolean; reply: string; memoryChanged: boolean } {
+  const none = { memory, pending, handled: false, reply: '', memoryChanged: false }
+  if (!pending || pending.candidates.length === 0) return none
+  if (isConfirmForgetQuery(text)) {
+    const applied = applyForgetItems(memory, pending.candidates, pending.utterance, now)
+    return {
+      memory: applied.memory,
+      pending: undefined,
+      handled: true,
+      memoryChanged: applied.removed.length > 0,
+      reply: forgetReply(applied.removed)
+    }
+  }
+  if (isRejectForgetQuery(text)) {
+    return {
+      memory,
+      pending: undefined,
+      handled: true,
+      memoryChanged: false,
+      reply: 'Kept, Operator. Nothing was forgotten.'
+    }
+  }
+  return none
+}
+
+export function undoLastForget(
+  memory: OperatorMemory,
+  now = Date.now()
+): { memory: OperatorMemory; restored: ForgottenMemoryItem[] } {
+  const batch = memory.lastForgotten
+  if (!batch?.items.length) return { memory: createMemory(memory), restored: [] }
+  const next = createMemory({ ...memory, lastForgotten: undefined })
+  delete next.lastForgotten
+  const itemMeta = { ...(next.itemMeta ?? {}) }
+  const restored: ForgottenMemoryItem[] = []
+  for (const item of batch.items) {
+    if (item.kind === 'like' && !next.likes.includes(item.text)) next.likes.push(item.text)
+    else if (item.kind === 'dislike' && !next.dislikes.includes(item.text)) next.dislikes.push(item.text)
+    else if (item.kind === 'note' && !next.notes.includes(item.text)) next.notes.push(item.text)
+    else if (item.kind === 'fact' && item.factKey && next.facts[item.factKey] === undefined) {
+      next.facts[item.factKey] = item.text
+    } else continue
+    if (item.meta) itemMeta[memoryItemKey(item.kind, item.text, item.factKey)] = { ...item.meta }
+    restored.push(item)
+  }
+  next.itemMeta = itemMeta
+  next.updatedAt = now
+  return { memory: next, restored }
+}
+
+export function undoForgetReply(restored: ForgottenMemoryItem[]): string {
+  if (restored.length === 0) return 'There is nothing recent to restore, Operator.'
+  if (restored.length === 1) {
+    return `Restored, Operator. Ordis has returned ${describeForgotten(restored[0] ?? { kind: 'note', text: 'that note' })}.`
+  }
+  return 'Restored, Operator. Ordis has returned those habitat notes.'
 }
 
 export function isRecallQuery(text: string): boolean {
@@ -351,6 +607,40 @@ export function parseMemoryJson(raw: string): OperatorMemory {
     operatorName: typeof disk.operatorName === 'string' ? disk.operatorName : undefined,
     addressAs: typeof disk.addressAs === 'string' ? disk.addressAs : undefined,
     updatedAt: typeof disk.updatedAt === 'number' ? disk.updatedAt : 0,
-    itemMeta: parseItemMeta((disk as { itemMeta?: unknown }).itemMeta)
+    itemMeta: parseItemMeta((disk as { itemMeta?: unknown }).itemMeta),
+    lastForgotten: parseLastForgotten((disk as { lastForgotten?: unknown }).lastForgotten)
   })
+}
+
+function parseLastForgotten(raw: unknown): LastForgotten | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const rec = raw as { items?: unknown; forgottenAt?: unknown; utterance?: unknown }
+  if (!Array.isArray(rec.items) || typeof rec.forgottenAt !== 'number' || !Number.isFinite(rec.forgottenAt)) {
+    return undefined
+  }
+  const kinds: ForgottenMemoryItem['kind'][] = ['like', 'dislike', 'note', 'fact']
+  const items: ForgottenMemoryItem[] = []
+  for (const entry of rec.items) {
+    if (!entry || typeof entry !== 'object') continue
+    const item = entry as { kind?: unknown; text?: unknown; factKey?: unknown; meta?: unknown }
+    if (!kinds.includes(item.kind as ForgottenMemoryItem['kind'])) continue
+    if (typeof item.text !== 'string' || !item.text) continue
+    const kind = item.kind as ForgottenMemoryItem['kind']
+    if (kind === 'fact' && (typeof item.factKey !== 'string' || !item.factKey)) continue
+    const out: ForgottenMemoryItem = { kind, text: item.text }
+    if (kind === 'fact') out.factKey = item.factKey as string
+    const meta = item.meta && typeof item.meta === 'object' && !Array.isArray(item.meta)
+      ? (item.meta as { createdAt?: unknown; migrated?: unknown })
+      : null
+    if (meta && typeof meta.createdAt === 'number' && Number.isFinite(meta.createdAt)) {
+      out.meta = meta.migrated === true ? { createdAt: meta.createdAt, migrated: true } : { createdAt: meta.createdAt }
+    }
+    items.push(out)
+  }
+  if (items.length === 0) return undefined
+  return {
+    items,
+    forgottenAt: rec.forgottenAt,
+    utterance: typeof rec.utterance === 'string' ? rec.utterance : ''
+  }
 }
