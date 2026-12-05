@@ -8,7 +8,15 @@ import { DEFAULT_MEMORY, DEFAULT_SETTINGS, OVERLAY_REASONING_EFFORT, type Operat
 import { canonicalReply, composeMessages, greeting, LiveCaptionGuard, newMessage, offlineReply, streamText } from '../shared/personality/engine'
 import { loadPersonalityPack } from '../shared/personality/pack'
 import { guardOutgoing } from '../shared/personality/traps'
-import { ingestOperatorUtterance } from '../shared/memory/operatorMemory'
+import {
+  addProposals,
+  confirmProposal,
+  handleProposalTurn,
+  proposalPrompt,
+  proposalsFromUtterance,
+  rejectProposal,
+  type MemoryProposal
+} from '../shared/memory/proposals'
 import { health, LlmError } from '../shared/llm/provider'
 import { HARBOR_UNLINKED, streamWithFallback, type ChainEvent, type ProviderTier } from '../shared/llm/chain'
 import { normalizeLocalSettings, probeLocal, resolveLocalBaseUrl } from '../shared/llm/localEndpoint'
@@ -18,7 +26,23 @@ import { createFileTools } from './fileTools'
 import { MAX_ROOTS, rejectRoot } from './fileSandbox'
 import { buildToolRegistry, selectChatMode } from '../shared/agent/toolset'
 import { runAgentTurn } from '../shared/agent/turn'
-import { loadMemory, loadSettings, loadTasks, saveMemory, saveSettings, saveTasks, toPublicSettings } from './store'
+import {
+  clearHistory,
+  loadHistory,
+  loadMemory,
+  memoryDegradedReason,
+  loadProposals,
+  loadSettings,
+  loadTasks,
+  saveHistory,
+  saveMemory,
+  saveProposals,
+  saveSettings,
+  saveTasks,
+  toPublicSettings
+} from './store'
+import { isSenderWindow } from './ipcSender'
+import { capHistory } from '../shared/memory/chatHistory'
 import { PlaintextKeyRefused } from '../shared/secrets'
 import { cancelTtsQueue, enqueueSynthesize, primePackagedEspeakEnv, ttsAvailable } from './tts'
 import { startOsPlayback } from './playback'
@@ -41,6 +65,7 @@ let tray: Tray | null = null
 let settings: AppSettings = { ...DEFAULT_SETTINGS }
 let memory: OperatorMemory = { ...DEFAULT_MEMORY, likes: [], dislikes: [], notes: [], facts: {} }
 let history: ChatMessage[] = []
+let pendingProposals: MemoryProposal[] = []
 let abort: AbortController | null = null
 let interactive = false
 let hitHover = false
@@ -253,10 +278,26 @@ function stopCursorPoll(): void {
   cursorPoll = null
 }
 
+/** Clear in-memory chat history and history.json (atomic write). Operator memory is untouched. */
+function clearConversationHistory(): void {
+  history = []
+  clearHistory()
+}
+
+function newProposalId(): string {
+  return `prop-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`
+}
+
+function setPendingProposals(next: MemoryProposal[]): void {
+  pendingProposals = next
+  saveProposals(pendingProposals)
+}
+
 function persist(): void {
   saveSettings(settings)
   saveMemory(memory)
   saveTasks(habitatClock.snapshot())
+  saveHistory(history)
 }
 
 function speak(text: string): void {
@@ -400,7 +441,25 @@ async function runChat(text: string): Promise<void> {
     for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
     speak(full)
     history.push(newMessage('ordis', full))
-    if (history.length > 40) history = history.slice(-40)
+    history = capHistory(history)
+    persist()
+    sendOverlay('ordis:status', 'idle')
+    return
+  }
+  const proposalTurn = handleProposalTurn(trimmed, { memory, pending: pendingProposals })
+  if (proposalTurn.handled) {
+    if (proposalTurn.memoryChanged) {
+      memory = proposalTurn.memory
+      saveMemory(memory)
+    }
+    setPendingProposals(proposalTurn.pending)
+    history.push(newMessage('operator', trimmed))
+    const full = guardOutgoing(proposalTurn.reply)
+    sendOverlay('ordis:status', 'speaking')
+    for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
+    speak(full)
+    history.push(newMessage('ordis', full))
+    history = capHistory(history)
     persist()
     sendOverlay('ordis:status', 'idle')
     return
@@ -423,19 +482,21 @@ async function runChat(text: string): Promise<void> {
       if (!settings.voiceOutEnabled) cancelTtsQueue()
       sendOverlay('ordis:settings', toPublicSettings(settings))
     }
-    history.push(newMessage('operator', trimmed))
+    if (habitat.clearHistory) clearConversationHistory()
+    else history.push(newMessage('operator', trimmed))
     const full = guardOutgoing(habitat.reply)
     sendOverlay('ordis:status', 'speaking')
     for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
     speak(full)
-    history.push(newMessage('ordis', full))
-    if (history.length > 40) history = history.slice(-40)
+    if (!habitat.clearHistory) history.push(newMessage('ordis', full))
+    history = capHistory(history)
     persist()
     sendOverlay('ordis:status', 'idle')
     return
   }
-  memory = ingestOperatorUtterance(memory, trimmed)
-  saveMemory(memory)
+  // Implicit statements ("I like jazz") become pending proposals; memory.json changes only on confirm.
+  const freshProposals = proposalsFromUtterance(memory, trimmed, Date.now(), newProposalId)
+  if (freshProposals.length > 0) setPendingProposals(addProposals(pendingProposals, freshProposals, memory))
   history.push(newMessage('operator', trimmed))
   const config = { apiKey: settings.apiKey, apiBaseUrl: settings.apiBaseUrl }
   let full = ''
@@ -528,9 +589,10 @@ async function runChat(text: string): Promise<void> {
     speakCanned(`Operator, the live link failed (${message}). ${offlineReply(trimmed, config)}`)
   }
   history.push(newMessage('ordis', full))
-  if (history.length > 40) history = history.slice(-40)
+  history = capHistory(history)
   persist()
   sendOverlay('ordis:status', 'idle')
+  if (freshProposals.length > 0) captionAndSpeak(proposalPrompt(freshProposals))
 }
 
 function trayIcon(): NativeImage {
@@ -588,6 +650,32 @@ function registerIpc(): void {
     sendOverlay('ordis:settings', toPublicSettings(settings))
     sendOverlay('ordis:captions', settings.captionsEnabled)
     return toPublicSettings(settings)
+  })
+  // history:clear, proposals:* and memory:status are Settings-window controls: same sender rule as fromOverlay.
+  const fromSettings = (sender: Electron.WebContents): boolean => isSenderWindow(sender, settingsWin)
+  ipcMain.handle('history:clear', (e): { ok: boolean } => {
+    if (!fromSettings(e.sender)) return { ok: false }
+    clearConversationHistory()
+    return { ok: true }
+  })
+  ipcMain.handle('memory:status', (e): { degraded: string | null } => ({
+    degraded: fromSettings(e.sender) ? memoryDegradedReason() : null
+  }))
+  ipcMain.handle('proposals:list', (e): MemoryProposal[] => (fromSettings(e.sender) ? pendingProposals : []))
+  ipcMain.handle('proposals:confirm', (e, id: string): MemoryProposal[] => {
+    if (!fromSettings(e.sender)) return []
+    const result = confirmProposal({ memory, pending: pendingProposals }, String(id))
+    if (result.applied) {
+      memory = result.memory
+      saveMemory(memory)
+    }
+    setPendingProposals(result.pending)
+    return pendingProposals
+  })
+  ipcMain.handle('proposals:reject', (e, id: string): MemoryProposal[] => {
+    if (!fromSettings(e.sender)) return []
+    setPendingProposals(rejectProposal(pendingProposals, String(id)))
+    return pendingProposals
   })
   ipcMain.handle('settings:test', async () => {
     if (!settings.apiKey.trim() && settings.localEnabled) {
@@ -691,6 +779,8 @@ if (!gotLock) {
     loadPersonalityPack(personalityDir())
     settings = loadSettings()
     memory = loadMemory()
+    history = loadHistory()
+    pendingProposals = loadProposals()
     setKokoroCache(join(app.getPath('userData'), 'kokoro'))
     primePackagedEspeakEnv()
     warmupKokoro()
