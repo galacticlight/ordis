@@ -13,9 +13,14 @@ import { handleHabitatTurn, type HabitatTask } from '@shared/habitat/tasks'
 import { ingestOperatorUtterance, createMemory } from '@shared/memory/operatorMemory'
 import { streamChatCompletion, type ReasoningEffort } from '@shared/llm/openaiCompatible'
 import type { ChatMessage, OperatorMemory } from '@shared/types'
+import { existsSync } from 'node:fs'
+import { resolve } from 'node:path'
 
 export interface ModelBackend {
   name: string
+  /** 'local' backends go through the in-app local tier (streamWithFallback) when the ref has it. */
+  kind?: 'harbor' | 'local'
+  localBackend?: string
   apiBaseUrl: string
   apiKey: string
   model: string
@@ -39,7 +44,12 @@ export interface TurnTiming {
 }
 
 export interface TurnResult {
-  handledBy: 'canonical' | 'habitat' | 'offline' | 'model' | 'model_error'
+  handledBy: 'canonical' | 'habitat' | 'offline' | 'model' | 'model_error' | 'fallback_offline'
+  /** provider path used: 'direct' (streamChatCompletion, pre-G1 refs) or the chain tier ('local' | 'harbor' | 'offline'). */
+  path?: string
+  /** chain-reported first token ms from request (G1 refs only). */
+  chainFirstTokenMs?: number
+  skipped?: string
   /** true when the harness cut the stream at MAX_STREAM_TOKENS (Ordis sends no max_tokens; small local models can loop). */
   capped?: boolean
   reply: string
@@ -53,6 +63,17 @@ export function freshState(): TurnState {
 }
 
 let idCounter = 0
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+let chainModule: any | null | undefined
+/** G1 provider chain (src/shared/llm/chain.ts streamWithFallback), when the ref under test has it. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function loadChain(): Promise<any | null> {
+  if (chainModule !== undefined) return chainModule
+  const file = resolve(process.cwd(), 'src/shared/llm/chain.ts')
+  chainModule = existsSync(file) ? await import(/* @vite-ignore */ file) : null
+  return chainModule
+}
 
 /** Harness-side safety cap on streamed chunks per reply (env ORDIS_EVAL_MAX_STREAM_TOKENS, default 512). Recorded per turn as `capped`. */
 export const MAX_STREAM_TOKENS = Number(process.env.ORDIS_EVAL_MAX_STREAM_TOKENS || 512)
@@ -93,7 +114,7 @@ export async function runTurn(
   }
 
   state.memory = ingestOperatorUtterance(state.memory, trimmed)
-  if (!backend || !backend.apiKey.trim() || !backend.apiBaseUrl.trim() || opts.skipModel) {
+  if (!backend || (backend.kind !== 'local' && !backend.apiKey.trim()) || !backend.apiBaseUrl.trim() || opts.skipModel) {
     const reply = guardOutgoing(offlineReply(trimmed, { apiKey: '', apiBaseUrl: '', random: () => 0 }))
     return done({ handledBy: 'offline', reply })
   }
@@ -106,6 +127,60 @@ export async function runTurn(
   let firstTokenMs: number | undefined
   let firstSentenceMs: number | undefined
   let firstSentence: string | undefined
+  const chain = await loadChain()
+  if (chain?.streamWithFallback) {
+    // G1+ refs: same call runChat makes (src/main/index.ts runChat -> streamWithFallback).
+    const isLocal = backend.kind === 'local'
+    let tier: string | undefined
+    let chainFirstTokenMs: number | undefined
+    let skipped: string | undefined
+    try {
+      for await (const event of chain.streamWithFallback({
+        local: { enabled: isLocal, backend: backend.localBackend ?? 'llamacpp', baseUrl: isLocal ? backend.apiBaseUrl : '', model: isLocal ? backend.model : '' },
+        harbor: { apiBaseUrl: isLocal ? '' : backend.apiBaseUrl, apiKey: isLocal ? '' : backend.apiKey, model: backend.model, reasoningEffort: backend.reasoningEffort },
+        temperature: backend.temperature,
+        messages,
+        signal: controller.signal
+      })) {
+        if (event.type === 'tier') {
+          tier = event.tier
+          skipped = (event.skipped ?? []).map((x: { tier: string; reason: string }) => `${x.tier}: ${x.reason}`).join('; ') || undefined
+          continue
+        }
+        if (event.type === 'firstToken') {
+          chainFirstTokenMs = event.msFromRequest
+          continue
+        }
+        if (event.type !== 'token') continue
+        if (firstTokenMs === undefined) firstTokenMs = performance.now() - t0
+        live.push(event.value)
+        if (firstSentenceMs === undefined && live.text.length > 0) {
+          firstSentenceMs = performance.now() - t0
+          firstSentence = live.text
+        }
+        if (++streamed >= MAX_STREAM_TOKENS) {
+          capped = true
+          controller.abort()
+          break
+        }
+      }
+    } catch (error) {
+      if (!capped) {
+        const message = error instanceof Error ? error.message : String(error)
+        return done({ handledBy: 'model_error', reply: '', error: message.slice(0, 200), path: tier })
+      }
+    }
+    if (tier === 'offline') {
+      const reply = guardOutgoing(offlineReply(trimmed, { apiKey: '', apiBaseUrl: '', random: () => 0 }))
+      return done({ handledBy: 'fallback_offline', reply, path: tier, skipped, error: skipped })
+    }
+    live.finish()
+    if (firstSentenceMs === undefined && live.text.length > 0) {
+      firstSentenceMs = performance.now() - t0
+      firstSentence = live.text
+    }
+    return done({ handledBy: 'model', reply: live.text, firstSentence, capped, path: tier, chainFirstTokenMs, skipped, timing: { firstTokenMs, firstSentenceMs } })
+  }
   try {
     for await (const token of streamChatCompletion({
       apiBaseUrl: backend.apiBaseUrl,
@@ -133,11 +208,11 @@ export async function runTurn(
       firstSentenceMs = performance.now() - t0
       firstSentence = live.text
     }
-    return done({ handledBy: 'model', reply: live.text, firstSentence, capped, timing: { firstTokenMs, firstSentenceMs } })
+    return done({ handledBy: 'model', reply: live.text, firstSentence, capped, path: 'direct', timing: { firstTokenMs, firstSentenceMs } })
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     return done({ handledBy: 'model_error', reply: '', error: message.slice(0, 200) })
   }
 }
 
-export const ROUTING_ORDER = 'canonicalReply>handleHabitatTurn>ingestOperatorUtterance>(offlineReply|streamChatCompletion)'
+export const ROUTING_ORDER = 'canonicalReply>handleHabitatTurn>ingestOperatorUtterance>(offlineReply|streamChatCompletion) or, on G1+ refs, >streamWithFallback(local|harbor|offline)'

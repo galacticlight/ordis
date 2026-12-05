@@ -87,7 +87,7 @@ async function resolveBackends(wanted: string[]): Promise<BackendSlot[]> {
         name,
         status: 'ran',
         host: new URL(apiBaseUrl).host,
-        backend: { name, apiBaseUrl, apiKey, model, temperature: DEFAULT_SETTINGS.temperature, reasoningEffort: OVERLAY_REASONING_EFFORT }
+        backend: { name, kind: 'harbor', apiBaseUrl, apiKey, model, temperature: DEFAULT_SETTINGS.temperature, reasoningEffort: OVERLAY_REASONING_EFFORT }
       })
     } else if (name === 'local') {
       // Pluggable adapter: any OpenAI-compatible local server (llama.cpp llama-server, Ollama /v1, LM Studio, mlx_lm.server).
@@ -113,8 +113,8 @@ async function resolveBackends(wanted: string[]): Promise<BackendSlot[]> {
         name,
         status: 'ran',
         host: new URL(picked.base).host,
-        note: 'adapter: OpenAI-compatible local server; pending in-app local path',
-        backend: { name, apiBaseUrl: picked.base, apiKey, model, temperature: DEFAULT_SETTINGS.temperature }
+        note: existsSync(resolve(process.cwd(), 'src/shared/llm/chain.ts')) ? 'in-app local tier (streamWithFallback, G1)' : 'adapter: OpenAI-compatible server via streamChatCompletion with a dummy key (ref predates the in-app local path)',
+        backend: { name, kind: 'local', localBackend: process.env.ORDIS_LOCAL_BACKEND || 'llamacpp', apiBaseUrl: picked.base, apiKey, model, temperature: DEFAULT_SETTINGS.temperature }
       })
     }
   }
@@ -164,13 +164,14 @@ async function suiteLatency(slot: BackendSlot, reps: number, synth: Synth | null
     attempts: samples.length,
     model_turns: model.length,
     errors: samples.filter((s) => s.handledBy === 'model_error').length,
-    intercepted_locally: samples.filter((s) => !s.handledBy.startsWith('model')).length,
+    fallback_offline: samples.filter((s) => s.handledBy === 'fallback_offline').length,
+    intercepted_locally: samples.filter((s) => !s.handledBy.startsWith('model') && s.handledBy !== 'fallback_offline').length,
     first_token_ms: dist(nums('firstTokenMs')),
     first_sentence_ms: dist(nums('firstSentenceMs')),
     total_ms: dist(nums('totalMs')),
     kokoro_first_sentence_synth_ms: dist(nums('kokoroMs')),
     first_audio_ready_est_ms: dist(nums('firstAudioMs')),
-    local_turn_ms: dist(samples.filter((s) => !s.handledBy.startsWith('model')).map((s) => s.totalMs)),
+    local_turn_ms: dist(samples.filter((s) => !s.handledBy.startsWith('model') && s.handledBy !== 'fallback_offline').map((s) => s.totalMs)),
     samples
   }
 }

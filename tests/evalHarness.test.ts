@@ -30,7 +30,8 @@ describe('eval harness (G8) self-checks', () => {
   it('turn.ts mirrors the runChat routing order in src/main/index.ts', () => {
     const src = readFileSync(join(process.cwd(), 'src/main/index.ts'), 'utf8')
     const body = src.slice(src.indexOf('async function runChat'))
-    const order = ['canonicalReply(', 'handleHabitatTurn(', 'ingestOperatorUtterance(', 'composeMessages(', 'streamChatCompletion(']
+    const llm = body.includes('streamWithFallback(') ? 'streamWithFallback(' : 'streamChatCompletion('
+    const order = ['canonicalReply(', 'handleHabitatTurn(', 'ingestOperatorUtterance(', 'composeMessages(', llm]
     const idx = order.map((needle) => body.indexOf(needle))
     expect(idx.every((i) => i >= 0)).toBe(true)
     expect([...idx].sort((a, b) => a - b)).toEqual(idx)
