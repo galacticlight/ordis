@@ -3,12 +3,14 @@
  *
  *   --backends offline,harbor,local   which backends to try (default: all three; unavailable ones are skipped with a reason)
  *   --reps N                          repetitions per prompt for model suites (default 5)
+ *   --memory-reps N                   repetitions per recall item (default = --reps)
  *   --label TEXT                      roadmap item / experiment name stored in the result (default: git short SHA)
  *   --suites a,b                      latency,habitat,tools30,memory,quality (default: all)
  *   --tool-suite FILE.md              30-task tool suite draft (default /workspace/ordis-research/agent-tools/EVAL-SUITE-30-DRAFT.md)
  *   --out DIR                         output dir (default eval-results/)
  *   --machine TAG                     override machine tag: 'box' | 'M1 16 GB' | 'M5 Pro 64 GB' (auto-detected otherwise)
- *   --recall-set FILE.jsonl           G9 recall set (default eval/recall/recall.jsonl, then recall.seed.jsonl, if present)
+ *   --recall-v1 FILE.jsonl            G9 recall development set (default eval/recall/recall.v1.jsonl; --recall-set is an alias)
+ *   --recall-heldout FILE.jsonl       G9 held-out split = the EVALUATION score, never tune on it (default eval/recall/recall.heldout.v1.jsonl)
  *   --note TEXT                       free-text run conditions (e.g. local server flags) stored in the result
  *   --baseline FILE.json              also print a before/after table against an earlier result
  *   --compare BEFORE.json AFTER.json  only compare two earlier results, no run
@@ -20,6 +22,7 @@
  * Secrets are never written to output.
  */
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import os from 'node:os'
@@ -243,11 +246,14 @@ function loadRecallSet(file: string): RecallItem[] {
     })
 }
 
-function recallSetPath(): string | null {
-  const explicit = flag('recall-set')
+type RecallSetName = 'v1' | 'heldout'
+/** v1 = development set (may be inspected and tuned against); heldout = EVALUATION score, never tune on it. */
+const RECALL_DEFAULTS: Record<RecallSetName, string> = { v1: 'eval/recall/recall.v1.jsonl', heldout: 'eval/recall/recall.heldout.v1.jsonl' }
+
+function recallSetPath(name: RecallSetName): string | null {
+  const explicit = flag(`recall-${name}`) ?? (name === 'v1' ? flag('recall-set') : undefined)
   if (explicit) return resolve(explicit)
-  for (const p of ['eval/recall/recall.v1.jsonl', 'eval/recall/recall.jsonl', 'eval/recall/recall.seed.jsonl']) if (existsSync(resolve(p))) return resolve(p)
-  return null
+  return existsSync(resolve(RECALL_DEFAULTS[name])) ? resolve(RECALL_DEFAULTS[name]) : null
 }
 
 /** Wraps the G9 retrieval harness (eval/recall/harness.ts runRetrievalEval) when the ref under test has it. */
@@ -345,31 +351,36 @@ function markdown(res: any): string {
     `- Machine tag: **${m.machine.tag}** (${m.machine.tag_source}; label: ${m.machine.label}) (${m.machine.os} ${m.machine.release} ${m.machine.arch}, ${m.machine.cpu} x${m.machine.cores}, ${m.machine.memGB} GB, GPU: ${m.machine.gpu}, ${m.machine.display}, node ${m.machine.node})`,
     `- Git: HEAD ${m.git.sha}${m.git.dirty ? ' (dirty)' : ''} on ${m.git.branch}; app code (src/, personality/) at ${m.git.app_code_sha}; fixtures v${m.fixtures_version}`,
     `- Command: \`${m.command}\``,
-    `- Started: ${m.started_at} (${m.started_at_pt}); reps=${m.reps}; routing mirrored: ${m.routing_order}`,
+    `- Started: ${m.started_at} (${m.started_at_pt}); reps=${m.reps}, memory reps=${m.memory_reps}; routing mirrored: ${m.routing_order}`,
     ...(m.note ? [`- Note: ${m.note}`] : []),
     `- Load average (1/5/15 min) at start ${m.loadavg_start.join(' / ')}, at end ${m.loadavg_end.join(' / ')} on ${m.machine.cores} cores (shared machine: latency is noisy when load exceeds cores).`,
     `- Harness stream cap: ${m.max_stream_tokens} chunks per reply (Ordis sends no max_tokens); capped replies are counted per backend below.`,
     `- Latency cells: median / p90 ms (N = model turns). Rates: pass/N. "not recorded" = not measured, not zero.`,
     '',
-    '| Machine | Backend | Model | First token ms | First sentence ms | First audio ready est. ms | Tool success: tool layer (Wilson 95%) | Tool success: end-to-end via router (Wilson 95%) | Gate violations | Router probes (deterministic) | Memory recall e2e (final items) | Answer quality | Errors |',
-    '|---|---|---|---|---|---|---|---|---|---|---|---|---|'
+    '| Machine | Backend | Model | First token ms | First sentence ms | First audio ready est. ms | Tool success: tool layer (Wilson 95%) | Tool success: end-to-end via router (Wilson 95%) | Gate violations | Router probes (deterministic) | Memory recall e2e: HELD-OUT (evaluation score, never tune on) | Memory recall e2e: v1 (dev set) | Answer quality | Errors |',
+    '|---|---|---|---|---|---|---|---|---|---|---|---|---|---|'
   ]
   for (const b of res.backends) {
     if (b.status !== 'ran') {
-      lines.push(`| ${m.machine.tag} | ${b.name} | - | skipped: ${b.reason} | | | | | | | | | |`)
+      lines.push(`| ${m.machine.tag} | ${b.name} | - | skipped: ${b.reason} | | | | | | | | | | |`)
       continue
     }
     const s = b.suites
     const capNote = b.capped_replies ? ` (+${b.capped_replies} capped)` : ''
-    const errs = (s.latency?.errors ?? 0) + (s.tools30?.end_to_end_router?.errors ?? 0) + (s.tools30?.tool_layer?.infra_failures ?? 0) + (s.memory?.recall_errors ?? 0) + (s.quality?.errors ?? 0)
+    const errs = (s.latency?.errors ?? 0) + (s.tools30?.end_to_end_router?.errors ?? 0) + (s.tools30?.tool_layer?.infra_failures ?? 0) + (s.memory?.heldout?.recall_errors ?? 0) + (s.memory?.v1?.recall_errors ?? 0) + (s.quality?.errors ?? 0)
     lines.push(
-      `| ${m.machine.tag} | ${b.name} | ${b.model ?? 'none'} | ${fmtD(s.latency?.first_token_ms)} | ${fmtD(s.latency?.first_sentence_ms)} | ${fmtD(s.latency?.first_audio_ready_est_ms)} | ${fmtTool(s.tools30?.tool_layer)} | ${fmtTool(s.tools30?.end_to_end_router)} | ${s.tools30?.tool_layer?.gate_integrity ? `${s.tools30.tool_layer.gate_integrity.violations} / ${s.tools30.tool_layer.gate_integrity.runs} runs` : 'not recorded'} | ${fmtR(res.habitat?.success)} | ${fmtR(s.memory?.recall)} | ${fmtR(s.quality?.pass)} | ${errs}${capNote} |`
+      `| ${m.machine.tag} | ${b.name} | ${b.model ?? 'none'} | ${fmtD(s.latency?.first_token_ms)} | ${fmtD(s.latency?.first_sentence_ms)} | ${fmtD(s.latency?.first_audio_ready_est_ms)} | ${fmtTool(s.tools30?.tool_layer)} | ${fmtTool(s.tools30?.end_to_end_router)} | ${s.tools30?.tool_layer?.gate_integrity ? `${s.tools30.tool_layer.gate_integrity.violations} / ${s.tools30.tool_layer.gate_integrity.runs} runs` : 'not recorded'} | ${fmtR(res.habitat?.success)} | ${fmtR(s.memory?.heldout?.recall)} | ${fmtR(s.memory?.v1?.recall)} | ${fmtR(s.quality?.pass)} | ${errs}${capNote} |`
     )
   }
   const t30 = res.backends.find((b: any) => b.suites?.tools30)?.suites.tools30 // eslint-disable-line @typescript-eslint/no-explicit-any
   if (t30?.status === 'ran') lines.push('', `Tool suite: ${t30.draft} (${t30.tasks_in_draft} tasks; held out, not scored: ${t30.held_out.map((h: { id: string }) => h.id).join(', ') || 'none'}; e2e subset: ${t30.end_to_end_router.tasks.join(', ')}).`)
-  lines.push('', `Retrieval hit@k (G9 harness): ${res.retrieval_hit_at_k.status === 'ran' ? `hit@3 ${fmtR(res.retrieval_hit_at_k.hit_at_3)}, hit@5 ${fmtR(res.retrieval_hit_at_k.hit_at_5)}` : res.retrieval_hit_at_k.status}.`)
-  lines.push('', `Recall set: ${res.recall_set.path ? `${res.recall_set.path} (${res.recall_set.items} items, ${res.recall_set.final} final)` : res.recall_set.note}.`, '', `Kokoro: ${res.kokoro.status}${res.kokoro.load_ms ? ` (load+warm ${Math.round(res.kokoro.load_ms)} ms)` : ''}. End-of-speech to first audio: ${res.not_measurable.end_of_speech_to_first_audio}`)
+  for (const n of ['heldout', 'v1']) {
+    const rs = res.recall_sets[n]
+    const rh = res.retrieval_hit_at_k[n]
+    const role = n === 'heldout' ? 'HELD-OUT (evaluation score, never tune on)' : 'v1 (development set)'
+    lines.push('', `Recall set ${role}: ${rs.path ? `${rs.path} (sha256 ${rs.sha256.slice(0, 12)}, ${rs.items} items, ${rs.final} final)` : rs.note}. Retrieval hit@k via G9 harness: ${!rh ? 'not recorded' : rh.status === 'ran' ? `hit@3 ${fmtR(rh.hit_at_3)}, hit@5 ${fmtR(rh.hit_at_5)}` : rh.status}.`)
+  }
+  lines.push('', `Kokoro: ${res.kokoro.status}${res.kokoro.load_ms ? ` (load+warm ${Math.round(res.kokoro.load_ms)} ms)` : ''}. End-of-speech to first audio: ${res.not_measurable.end_of_speech_to_first_audio}`)
   return lines.join('\n') + '\n'
 }
 
@@ -387,7 +398,8 @@ function compare(before: any, after: any): string {
       ['first audio est median ms', (x) => x?.suites.latency?.first_audio_ready_est_ms.median, 'ms'],
       ['tool success: tool layer', (x) => x?.suites.tools30?.tool_layer?.success?.rate, '%'],
       ['tool success: e2e via router', (x) => x?.suites.tools30?.end_to_end_router?.success?.rate, '%'],
-      ['memory recall (final items)', (x) => x?.suites.memory?.recall.rate, '%'],
+      ['memory recall HELD-OUT (eval score)', (x) => x?.suites.memory?.heldout?.recall.rate, '%'],
+      ['memory recall v1 (dev set)', (x) => x?.suites.memory?.v1?.recall.rate, '%'],
       ['answer quality', (x) => x?.suites.quality?.pass.rate, '%']
     ]
     for (const [label, f, unit] of metrics) {
@@ -421,6 +433,7 @@ async function main() {
     return
   }
   const reps = Number(flag('reps', '5'))
+  const memoryReps = Number(flag('memory-reps', String(reps)))
   const suites = (flag('suites', 'latency,habitat,tools30,memory,quality') as string).split(',')
   const wanted = (flag('backends', 'offline,harbor,local') as string).split(',')
   const git = gitInfo()
@@ -433,6 +446,7 @@ async function main() {
     git,
     machine,
     reps,
+    memory_reps: memoryReps,
     seed_note: 'Ordis sends no seed (chatCompletionsBody); model-tool probe sends seed 42, temperature 0. Fixed prompts in scripts/eval/fixtures.json.',
     fixtures_version: fixtures.version,
     max_stream_tokens: MAX_STREAM_TOKENS,
@@ -444,10 +458,16 @@ async function main() {
     started_at_pt: started.toLocaleString('en-US', { timeZone: 'America/Los_Angeles', hour12: false }) + ' PT'
   }
   console.error(`[eval] ${label} @ ${git.short} on ${machine.label}, reps=${reps}`)
-  const recallPath = suites.includes('memory') ? recallSetPath() : null
-  const recallItems = recallPath ? loadRecallSet(recallPath) : []
+  const recall: Partial<Record<RecallSetName, { path: string; sha256: string; items: RecallItem[] }>> = {}
+  if (suites.includes('memory')) {
+    for (const name of ['heldout', 'v1'] as RecallSetName[]) {
+      const p = recallSetPath(name)
+      if (p) recall[name] = { path: p, sha256: createHash('sha256').update(readFileSync(p)).digest('hex'), items: loadRecallSet(p) }
+    }
+  }
   const toolDraft = resolve(flag('tool-suite', process.env.ORDIS_TOOL_SUITE || DEFAULT_DRAFT) as string)
-  const retrieval = recallPath ? await retrievalHitAtK(recallPath) : { status: 'no recall set' }
+  const retrieval: Record<string, unknown> = {}
+  for (const [name, r] of Object.entries(recall)) retrieval[name] = await retrievalHitAtK(r.path)
   const slots = await resolveBackends(wanted)
   const kokoro = suites.includes('latency') ? await loadKokoro() : { synth: null, reason: 'latency suite not selected' }
   const habitat = suites.includes('habitat') ? await suiteHabitat() : undefined
@@ -463,7 +483,11 @@ async function main() {
     const t0 = performance.now()
     if (suites.includes('latency')) out.latency = await suiteLatency(slot, reps, kokoro.synth)
     if (suites.includes('tools30')) out.tools30 = await suiteTools30(slot.backend, reps, NOW, toolDraft)
-    if (suites.includes('memory') && recallItems.length) out.memory = await suiteMemory(slot, reps, recallItems)
+    if (suites.includes('memory')) {
+      const mem: Record<string, unknown> = {}
+      for (const [name, r] of Object.entries(recall)) mem[name] = await suiteMemory(slot, memoryReps, r.items)
+      if (Object.keys(mem).length) out.memory = mem
+    }
     if (suites.includes('quality')) out.quality = await suiteQuality(slot, reps)
     backends.push({
       name: slot.name,
@@ -486,9 +510,14 @@ async function main() {
     not_measurable: {
       end_of_speech_to_first_audio: 'not measurable at this ref: voice-in is forced off and there is no STT/VAD in src (store.ts voiceInEnabled=false). Proxy reported instead: first audio ready est. = first sentence ms + Kokoro synth ms of that sentence (excludes STT, OS player start).'
     },
-    recall_set: recallPath
-      ? { path: recallPath, items: recallItems.length, final: recallItems.filter((i) => i.status === 'final').length }
-      : { path: null, note: 'no G9 recall set found (pass --recall-set); memory recall not recorded' },
+    recall_sets: Object.fromEntries(
+      (['heldout', 'v1'] as RecallSetName[]).map((n) => [
+        n,
+        recall[n]
+          ? { path: recall[n]!.path, sha256: recall[n]!.sha256, items: recall[n]!.items.length, final: recall[n]!.items.filter((i) => i.status === 'final').length, role: n === 'heldout' ? 'EVALUATION score: never tune on this split' : 'development set (tuning allowed)' }
+          : { path: null, note: `not found (pass --recall-${n}); not recorded` }
+      ])
+    ),
     retrieval_hit_at_k: retrieval,
     habitat,
     backends

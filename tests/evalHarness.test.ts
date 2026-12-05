@@ -40,14 +40,17 @@ describe('eval harness (G8) self-checks', () => {
     const md = [
       '| id | prompt | fixture | expected tools | effect | pass criterion | gate fires |',
       '|---|---|---|---|---|---|---|',
-      '| T01 | "What timers do I have running?" | FX-T1 | `list_timers` | read | called once | no |',
+      '| T01 *(E2E, router-claimed)* | "What timers do I have running?" | FX-T1 | `list_timers` | read | called once | no |',
+      '| F01 *(NOT IMPLEMENTED)* | "What files?" | FX-F | `list_dir` | read | x | no |',
       '| F03 | "Read shopping.md." | FX-F | `read_text_file` {path} | read | text contains milk | no |'
     ].join('\n')
     const tasks = parseDraft(md)
-    expect(tasks.map((t) => t.id)).toEqual(['T01', 'F03'])
+    expect(tasks.map((t) => t.id)).toEqual(['T01', 'F01', 'F03'])
+    expect(tasks[0].tags).toEqual(['E2E', 'router-claimed'])
+    expect(heldOut(tasks[1])).toMatch(/NOT IMPLEMENTED/)
     expect(tasks[0].prompt).toBe('What timers do I have running?')
     expect(heldOut(tasks[0])).toBeNull()
-    expect(heldOut(tasks[1])).toMatch(/held out/)
+    expect(heldOut(tasks[2])).toMatch(/held out/)
   })
 
   it('Wilson 95% interval', () => {
