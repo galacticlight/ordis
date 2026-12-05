@@ -3,6 +3,7 @@ import {
   forgetFromUtterance,
   forgetReply,
   ingestOperatorUtterance,
+  foldApostrophes,
   isDontLetMeForget,
   isForgetQuery,
   isRecallQuery,
@@ -71,7 +72,21 @@ export type TaskClockIo = {
 }
 
 const DURATION_RE = /(\d+)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?)\b/i
+/** "an hour", "a minute", "one hour" — no leading digit. */
+const WORD_DURATION_RE = /\b(an?|one)\s+(seconds?|secs?|minutes?|mins?|hours?|hrs?)\b/i
 const CLOCK_RE = /\bat\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i
+
+function matchDuration(text: string): { amount: number; unit: string; index: number; length: number } | null {
+  const numeric = DURATION_RE.exec(text)
+  if (numeric) {
+    return { amount: Number(numeric[1]), unit: numeric[2] ?? '', index: numeric.index, length: numeric[0].length }
+  }
+  const word = WORD_DURATION_RE.exec(text)
+  if (word) {
+    return { amount: 1, unit: word[2] ?? '', index: word.index, length: word[0].length }
+  }
+  return null
+}
 
 function clean(value: string | undefined): string {
   return (value ?? '').replace(/\s+/g, ' ').trim().replace(/[.,;]+$/, '')
@@ -271,7 +286,7 @@ function extractPrompt(text: string): string {
   if (that) return finalizePrompt(that[1])
   // Trailing (or leftover) text after the duration/clock is the label, e.g. "in 20 minutes check the oven".
   // Schedule scaffolding alone, e.g. "set a timer for 20 minutes", stays unlabeled.
-  let remainder = clean(text)
+  let remainder = clean(foldApostrophes(text))
   remainder = remainder.replace(/^(?:please\s+)?(?:set\s+(?:a\s+)?)?(?:timer|reminder)s?(?:\s+for)?\s*/i, '')
   remainder = remainder.replace(/^(?:please\s+)?(?:remind\s+me)\s*/i, '')
   remainder = remainder.replace(/^(?:(?:do\s+not|don'?t)\s+let\s+me\s+forget(?:\s+to)?)\s*/i, '')
@@ -357,7 +372,7 @@ export function isRenameQuery(text: string): boolean {
 
 export function isRememberCommand(text: string): boolean {
   if (isRecallQuery(text) || isDumpQuery(text) || isForgetQuery(text)) return false
-  return /\b(remember that|remember this|note that|don'?t forget)\b/i.test(text)
+  return /\b(remember that|remember this|note that|don'?t forget)\b/i.test(foldApostrophes(text))
 }
 
 export function looksLikeSchedule(text: string): boolean {
@@ -382,10 +397,10 @@ export function looksLikeSchedule(text: string): boolean {
   }
   if (/\b((?:set\s+(?:a\s+)?)?(?:timer|reminder)|remind me)\b/i.test(text)) return true
   const trimmed = text.trim()
-  if (/^(?:please\s+)?in\s+\d+/i.test(trimmed)) return true
+  if (/^(?:please\s+)?in\s+/i.test(trimmed) && matchDuration(trimmed)) return true
   if (/^(?:please\s+)?(?:remind me\s+)?at\s+\d/i.test(trimmed)) return true
   // "Don't let me forget to call mom in 30 minutes" — a reminder, not a forget command.
-  if (isDontLetMeForget(text) && (DURATION_RE.test(text) || CLOCK_RE.test(text))) return true
+  if (isDontLetMeForget(text) && (matchDuration(text) || CLOCK_RE.test(text))) return true
   return false
 }
 
@@ -454,12 +469,12 @@ export function parseSchedule(
       prompt: extractPrompt(`${before} ${after}`)
     }
   }
-  const duration = DURATION_RE.exec(text)
+  const duration = matchDuration(text)
   if (!duration) return null
-  const ms = durationMs(Number(duration[1]), duration[2] ?? '')
+  const ms = durationMs(duration.amount, duration.unit)
   if (ms === null) return null
   const before = text.slice(0, duration.index)
-  const after = text.slice(duration.index + duration[0].length)
+  const after = text.slice(duration.index + duration.length)
   return {
     kind: taskKind(text, false),
     dueAt: now + ms,
@@ -1193,6 +1208,22 @@ export function handleHabitatTurn(input: HabitatTurnInput): HabitatTurn {
       tasks: [...tasks, task],
       reply: formatConfirmLine(task, now)
     }
+  }
+
+  // Untimed "don't let me forget …": never a memory delete.
+  // If an existing remember pattern applies (e.g. "that I like tea"), save that way.
+  // Otherwise fall through to the model (handled: false).
+  if (isDontLetMeForget(text)) {
+    const next = ingestOperatorUtterance(memory, text)
+    if (memoryChanged(memory, next)) {
+      return {
+        handled: true,
+        memory: next,
+        tasks,
+        reply: confirmRemember(memory, next)
+      }
+    }
+    return { handled: false, memory, tasks, reply: '' }
   }
 
   if (isForgetQuery(text)) {

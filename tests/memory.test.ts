@@ -65,6 +65,10 @@ describe('habitat forget phrases', () => {
     expect(isForgetQuery("don't forget the foundry is loud")).toBe(false)
     expect(isForgetQuery("don't let me forget to call mom in 30 minutes")).toBe(false)
     expect(isForgetQuery('do not let me forget the oven at 5pm')).toBe(false)
+    expect(isForgetQuery('don’t let me forget to call mom in 30 minutes')).toBe(false)
+    expect(isForgetQuery('dont let me forget to call mom in 30 minutes')).toBe(false)
+    expect(isForgetQuery("don't let me forget the keys")).toBe(false)
+    expect(isForgetQuery("don't let me forget that I like tea")).toBe(false)
 
     let memory = createMemory()
     memory = ingestOperatorUtterance(memory, 'remember that I like tea')

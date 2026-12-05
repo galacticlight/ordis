@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { createMemory, ingestOperatorUtterance, recallSpeech } from '@shared/memory/operatorMemory'
+import { createMemory, forgetFromUtterance, ingestOperatorUtterance, isForgetQuery, recallSpeech } from '@shared/memory/operatorMemory'
 import { isClean } from '@shared/personality/traps'
 import {
   advanceRecurringTask,
@@ -1094,6 +1094,86 @@ describe("regex router: don't let me forget is a reminder, not a memory forget",
     expect(turn.memory.facts.birthday).toBeUndefined()
     expect(turn.reply.toLowerCase()).toMatch(/forgotten|released|clear/)
   })
+
+  it('schedules curly-apostrophe and apostrophe-less "dont let me forget" as reminders', () => {
+    for (const text of [
+      'don’t let me forget to call mom in 30 minutes',
+      'dont let me forget to call mom in 30 minutes'
+    ]) {
+      const turn = handleHabitatTurn({
+        text,
+        memory: createMemory({ likes: ['tea'] }),
+        tasks: [],
+        now: 0,
+        id: () => 'r-curly'
+      })
+      expect(turn.handled, text).toBe(true)
+      expect(turn.tasks[0]?.kind, text).toBe('reminder')
+      expect(turn.tasks[0]?.prompt, text).toBe('call mom')
+      expect(turn.tasks[0]?.dueAt, text).toBe(30 * 60_000)
+      expect(turn.memory.likes, text).toEqual(['tea'])
+    }
+  })
+
+  it('does not forget, and does not handle, untimed "don\'t let me forget the keys" (falls through to the model)', () => {
+    const memory = createMemory({ likes: ['tea'], facts: { birthday: 'March 1' }, notes: ['dock at dusk'] })
+    const turn = handleHabitatTurn({
+      text: "don't let me forget the keys",
+      memory,
+      tasks: [],
+      now: 0
+    })
+    expect(isForgetQuery("don't let me forget the keys")).toBe(false)
+    expect(turn.handled).toBe(false)
+    expect(turn.tasks).toEqual([])
+    expect(turn.memory.likes).toEqual(['tea'])
+    expect(turn.memory.facts.birthday).toBe('March 1')
+    expect(turn.memory.notes).toEqual(['dock at dusk'])
+    expect(turn.reply).toBe('')
+  })
+
+  it('saves "don\'t let me forget that I like tea" (no time) via the remember path; never deletes', () => {
+    const memory = createMemory({ likes: ['quiet'], facts: { birthday: 'March 1' } })
+    const turn = handleHabitatTurn({
+      text: "don't let me forget that I like tea",
+      memory,
+      tasks: [],
+      now: 0
+    })
+    expect(isForgetQuery("don't let me forget that I like tea")).toBe(false)
+    expect(turn.handled).toBe(true)
+    expect(turn.tasks).toEqual([])
+    expect(turn.memory.likes).toEqual(['quiet', 'tea'])
+    expect(turn.memory.facts.birthday).toBe('March 1')
+  })
+
+  it('never routes "don\'t let me forget" variants through the forget/delete path (FL-1: no confirm, but also no delete)', () => {
+    const seed = (): ReturnType<typeof createMemory> =>
+      createMemory({ likes: ['tea'], facts: { birthday: 'March 1' }, notes: ['dock at dusk'] })
+    const variants = [
+      "don't let me forget to call mom in 30 minutes",
+      'do not let me forget to call mom in 30 minutes',
+      "don't let me forget to call mom at 5pm",
+      'don’t let me forget to call mom in 30 minutes',
+      'dont let me forget to call mom in 30 minutes',
+      "don't let me forget the keys",
+      "don't let me forget that I like tea"
+    ]
+    for (const text of variants) {
+      expect(isForgetQuery(text), text).toBe(false)
+      const memory = seed()
+      const turn = handleHabitatTurn({ text, memory, tasks: [], now: 0, id: () => 'fl1' })
+      expect(turn.memory.likes, text).toContain('tea')
+      expect(turn.memory.facts.birthday, text).toBe('March 1')
+      expect(turn.memory.notes, text).toEqual(['dock at dusk'])
+      const forgotten = forgetFromUtterance(memory, text)
+      // Even if someone called forgetFromUtterance directly, the query is not a forget phrase.
+      // The router must not have applied a delete: likes still include tea.
+      expect(forgotten.removed.some((item) => item === 'tea' || item === 'March 1' || item === 'dock at dusk'), text).toBe(
+        false
+      )
+    }
+  })
 })
 
 describe('regex router: trailing text labels a timer', () => {
@@ -1121,6 +1201,103 @@ describe('regex router: trailing text labels a timer', () => {
     const bare = parseSchedule('set a timer for 90 seconds', 0)
     expect(bare?.prompt).toBe('')
     expect(bare?.dueAt).toBe(90_000)
+  })
+
+  it('labels "in 5 min check the oven" and "in an hour check the oven"', () => {
+    const short = handleHabitatTurn({
+      text: 'in 5 min check the oven',
+      memory: createMemory(),
+      tasks: [],
+      now: 0,
+      id: () => 't-min'
+    })
+    expect(short.handled).toBe(true)
+    expect(short.tasks[0]?.kind).toBe('timer')
+    expect(short.tasks[0]?.prompt).toBe('check the oven')
+    expect(short.tasks[0]?.dueAt).toBe(5 * 60_000)
+
+    const hour = handleHabitatTurn({
+      text: 'in an hour check the oven',
+      memory: createMemory(),
+      tasks: [],
+      now: 0,
+      id: () => 't-hour'
+    })
+    expect(hour.handled).toBe(true)
+    expect(hour.tasks[0]?.kind).toBe('timer')
+    expect(hour.tasks[0]?.prompt).toBe('check the oven')
+    expect(hour.tasks[0]?.dueAt).toBe(60 * 60_000)
+  })
+})
+
+describe('regex router: reminder list, cancel, and snooze still work', () => {
+  const mom: HabitatTask[] = [
+    { id: 'rem-mom', kind: 'reminder', dueAt: 10 * 60_000, prompt: 'call mom', createdAt: 0 },
+    { id: 'timer-1', kind: 'timer', dueAt: 5 * 60_000, prompt: '', createdAt: 0 }
+  ]
+
+  it('lists a pending "call mom" reminder', () => {
+    const turn = handleHabitatTurn({
+      text: 'list reminders',
+      memory: createMemory(),
+      tasks: mom,
+      now: 0
+    })
+    expect(turn.handled).toBe(true)
+    expect(turn.tasks).toHaveLength(2)
+    expect(turn.reply.toLowerCase()).toContain('call mom')
+  })
+
+  it('cancels the named "call mom" reminder', () => {
+    const turn = handleHabitatTurn({
+      text: 'cancel the call mom reminder',
+      memory: createMemory(),
+      tasks: mom,
+      now: 0
+    })
+    expect(turn.handled).toBe(true)
+    expect(turn.tasks.map((task) => task.id)).toEqual(['timer-1'])
+  })
+
+  it('snoozes the named "call mom" reminder', () => {
+    const turn = handleHabitatTurn({
+      text: 'snooze the call mom reminder 5 minutes',
+      memory: createMemory(),
+      tasks: mom,
+      now: 0
+    })
+    expect(turn.handled).toBe(true)
+    expect(turn.tasks.find((task) => task.id === 'rem-mom')?.dueAt).toBe(15 * 60_000)
+    expect(turn.tasks.find((task) => task.id === 'timer-1')?.dueAt).toBe(5 * 60_000)
+  })
+})
+
+describe('finding: "forget about the reminder to call mom" (pre-existing forget needle, not caused by this branch)', () => {
+  it('does not delete unrelated likes or facts', () => {
+    const memory = createMemory({ likes: ['tea'], facts: { birthday: 'March 1' }, notes: ['dock at dusk'] })
+    expect(isForgetQuery('forget about the reminder to call mom')).toBe(true)
+    const turn = handleHabitatTurn({
+      text: 'forget about the reminder to call mom',
+      memory,
+      tasks: [{ id: 'rem-mom', kind: 'reminder', dueAt: 10 * 60_000, prompt: 'call mom', createdAt: 0 }],
+      now: 0
+    })
+    expect(turn.handled).toBe(true)
+    expect(turn.memory.likes).toEqual(['tea'])
+    expect(turn.memory.facts.birthday).toBe('March 1')
+    expect(turn.memory.notes).toEqual(['dock at dusk'])
+    // The reminder task itself is not cancelled by this phrase (forget only edits memory).
+    expect(turn.tasks).toHaveLength(1)
+    expect(turn.tasks[0]?.prompt).toBe('call mom')
+  })
+
+  it('finding (pre-existing, not caused by this branch): a note whose text is a substring of the forget needle is still cleared', () => {
+    const memory = createMemory({ likes: ['tea'], notes: ['call mom'] })
+    const result = forgetFromUtterance(memory, 'forget about the reminder to call mom')
+    expect(result.memory.likes).toEqual(['tea'])
+    // Needle is "reminder to call mom", which contains "call mom". extractForgetNeedle was not changed here.
+    expect(result.removed).toContain('call mom')
+    expect(result.memory.notes).not.toContain('call mom')
   })
 })
 

@@ -160,16 +160,22 @@ function matchesForgetNeedle(value: string, needle: string): boolean {
   return hay.includes(n) || n.includes(hay)
 }
 
+/** Fold typographic apostrophes so "don’t" and "don't" and "dont" match the same phrases. */
+export function foldApostrophes(text: string): string {
+  return text.replace(/[\u2018\u2019\u201B\u02BC]/g, "'")
+}
+
 /** "Don't let me forget …" is a reminder/remember phrasing, not a memory-forget command. */
 export function isDontLetMeForget(text: string): boolean {
-  return /\b(?:do\s+not|don'?t)\s+let\s+me\s+forget\b/i.test(text)
+  return /\b(?:do\s+not|don'?t)\s+let\s+me\s+forget\b/i.test(foldApostrophes(text))
 }
 
 export function isForgetQuery(text: string): boolean {
-  if (/\bdon'?t forget\b/i.test(text)) return false
+  const folded = foldApostrophes(text)
+  if (/\bdon'?t forget\b/i.test(folded)) return false
   if (isDontLetMeForget(text)) return false
   return /\b(?:forget(?:\s+that)?|don'?t\s+remember|clear\s+(?:the\s+)?(?:note|memory|fact)(?:\s+about)?)\b/i.test(
-    text
+    folded
   )
 }
 
@@ -207,6 +213,11 @@ export function forgetFromUtterance(
   memory: OperatorMemory,
   text: string
 ): { memory: OperatorMemory; removed: string[] } {
+  // Only real forget commands may delete. "Don't let me forget …" and other non-forget
+  // phrases are a no-op even if a caller skips isForgetQuery.
+  if (!isForgetQuery(text)) {
+    return { memory: createMemory(memory), removed: [] }
+  }
   const next = createMemory(memory)
   const needle = extractForgetNeedle(text)
   const removed: string[] = []
