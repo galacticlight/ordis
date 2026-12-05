@@ -21,6 +21,8 @@ export interface OverlaySettings {
   chatterFrequency: number
   voiceOutEnabled: boolean
   voiceInEnabled: boolean
+  /** P1 (G2): let the model call read-only tools (list timers/reminders). Default off. */
+  agentToolsEnabled: boolean
 }
 
 export interface AppSettings extends LlmSettings, OverlaySettings {}
@@ -54,7 +56,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   captionsEnabled: true,
   chatterFrequency: 0,
   voiceOutEnabled: true,
-  voiceInEnabled: false
+  voiceInEnabled: false,
+  agentToolsEnabled: false
 }
 
 export const DEFAULT_MEMORY: OperatorMemory = {
@@ -83,4 +86,5 @@ export interface PublicSettings {
   voiceOutEnabled: boolean
   voiceInEnabled: boolean
   hasApiKey: boolean
+  agentToolsEnabled: boolean
 }

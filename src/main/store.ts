@@ -112,7 +112,8 @@ export function toPublicSettings(settings: AppSettings): PublicSettings {
     chatterFrequency: settings.chatterFrequency,
     voiceOutEnabled: settings.voiceOutEnabled,
     voiceInEnabled: settings.voiceInEnabled,
-    hasApiKey: settings.apiKey.trim().length > 0
+    hasApiKey: settings.apiKey.trim().length > 0,
+    agentToolsEnabled: settings.agentToolsEnabled === true
   }
 }
 

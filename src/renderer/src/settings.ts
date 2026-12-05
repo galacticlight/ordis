@@ -12,6 +12,7 @@ const preset = document.getElementById('preset') as HTMLSelectElement
 const alwaysOnTop = document.getElementById('alwaysOnTop') as HTMLInputElement
 const clickThroughIdle = document.getElementById('clickThroughIdle') as HTMLInputElement
 const captionsEnabled = document.getElementById('captionsEnabled') as HTMLInputElement
+const agentToolsEnabled = document.getElementById('agentToolsEnabled') as HTMLInputElement
 const voiceOutEnabled = document.getElementById('voiceOutEnabled') as HTMLInputElement
 const keyStatus = document.getElementById('key-status') as HTMLParagraphElement
 const note = document.getElementById('note') as HTMLParagraphElement
@@ -63,6 +64,7 @@ async function load(): Promise<void> {
   clickThroughIdle.checked = s.clickThroughIdle
   captionsEnabled.checked = s.captionsEnabled
   voiceOutEnabled.checked = s.voiceOutEnabled
+  agentToolsEnabled.checked = s.agentToolsEnabled
   apiKey.value = ''
   keyStatus.textContent = describeKey(s)
   syncClearControl(s)
@@ -75,7 +77,8 @@ saveBtn.addEventListener('click', async () => {
     alwaysOnTop: alwaysOnTop.checked,
     clickThroughIdle: clickThroughIdle.checked,
     captionsEnabled: captionsEnabled.checked,
-    voiceOutEnabled: voiceOutEnabled.checked
+    voiceOutEnabled: voiceOutEnabled.checked,
+    agentToolsEnabled: agentToolsEnabled.checked
   }
   const typed = apiKey.value.trim()
   if (typed) {

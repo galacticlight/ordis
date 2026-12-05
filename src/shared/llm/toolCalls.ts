@@ -54,6 +54,7 @@ function asRecord(value: unknown): Record<string, unknown> | null {
  * - slot key is `index` when numeric, else `id`, else "continue the last slot" for a bare argument fragment;
  * - `name` is set once (first non-empty wins), `id` is set once, `arguments` fragments are concatenated;
  * - `arguments` may arrive as an object (not a string): it is serialised and replaces the buffer;
+ * - a repeated numeric `index` carrying a different `id` or `name` starts a new call (Ollama /v1 shape: UNVERIFIED);
  * - the `function` wrapper may be absent (llama.cpp doc sample shows `{name, arguments}` at top level);
  * - a call with no name is dropped and counted in `dropped`.
  */
@@ -86,8 +87,14 @@ export class ToolCallAccumulator {
     else if (id) key = `id:${id}`
     else if (this.lastKey !== null && !(name && this.slots.get(this.lastKey)?.name)) key = this.lastKey
     else key = `n:${this.counter}`
+    let found = this.slots.get(key)
+    // Some servers reuse `index` 0 for every call (ASSUMPTION, unverified). A different non-empty `id`
+    // or a different `name` on an already-named slot therefore starts a new call instead of merging.
+    if (found && ((id && found.id && id !== found.id) || (name && found.name && name !== found.name))) {
+      key = `${key}#${this.counter}`
+      found = undefined
+    }
     this.lastKey = key
-    const found = this.slots.get(key)
     if (found) return found
     const slot: Slot = { id: '', name: '', args: '', order: this.counter }
     this.counter += 1

@@ -2,6 +2,8 @@ import './overlay.css'
 import { OrdisAvatar } from './avatar/OrdisAvatar'
 import { harborLinkCue } from '../../shared/harborCue'
 import type { CompanionStatus, PublicSettings } from '../../shared/types'
+import type { ConfirmPrompt } from '../../shared/agent/confirmBroker'
+import { confirmCaption, confirmKeyDecision } from '../../shared/agent/confirmUi'
 
 function must<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id)
@@ -194,8 +196,50 @@ document.documentElement.addEventListener('pointerleave', () => {
   hoverArmed = true
   reportHitHover(false)
 })
+// G2 confirm prompt: reuses the caption element and the existing keyboard focus; no new layout.
+let pendingConfirm: { prompt: ConfirmPrompt; shownAt: number } | null = null
+
+function answerConfirm(approved: boolean): void {
+  const current = pendingConfirm
+  if (!current) return
+  pendingConfirm = null
+  void window.ordis.respondConfirm(current.prompt.confirmId, approved)
+  setCaption(spoken)
+}
+
+window.addEventListener(
+  'keydown',
+  (event) => {
+    if (!pendingConfirm) return
+    if (event.key === 'Enter' || event.key === 'Escape') {
+      // Capture phase: keep Enter from submitting the composer while a confirmation is pending.
+      event.preventDefault()
+      event.stopPropagation()
+    }
+    const decision = confirmKeyDecision(event, pendingConfirm.shownAt, Date.now())
+    if (decision) answerConfirm(decision === 'approve')
+  },
+  true
+)
+
+window.ordis.onConfirm((prompt) => {
+  if (prompt === null) {
+    // Main resolved it (timeout, new turn, close): drop the prompt without answering.
+    if (pendingConfirm) {
+      pendingConfirm = null
+      setCaption(spoken)
+    }
+    return
+  }
+  pendingConfirm = { prompt, shownAt: Date.now() }
+  // Shown even when captions are off: an unseen prompt would only time out into a denial.
+  caption.hidden = false
+  caption.textContent = confirmCaption(prompt.summary)
+})
+
 form.addEventListener('submit', (event) => {
   event.preventDefault()
+  if (pendingConfirm) return
   const text = promptInput.value.trim()
   if (!text) {
     scene.setStatus('idle')
@@ -225,6 +269,9 @@ window.ordis.onChunk((chunk) => {
     spoken = chunk.value
     setCaption(spoken)
   } else if (chunk.type === 'error') {
+    setCaption(chunk.value)
+  } else if (chunk.type === 'status' && !pendingConfirm) {
+    // Tool status line (e.g. "tool run: list_timers"): caption only, never part of `spoken`.
     setCaption(chunk.value)
   }
 })

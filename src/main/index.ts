@@ -1,4 +1,5 @@
 import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeImage, powerMonitor, session, Tray, screen, shell, type NativeImage, type Session } from 'electron'
+import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -9,6 +10,11 @@ import { loadPersonalityPack } from '../shared/personality/pack'
 import { guardOutgoing } from '../shared/personality/traps'
 import { ingestOperatorUtterance } from '../shared/memory/operatorMemory'
 import { health, streamChatCompletion, LlmError } from '../shared/llm/provider'
+import { createConfirmBroker } from '../shared/agent/confirmBroker'
+import { CONFIRM_TIMEOUT_MS } from '../shared/agent/confirmUi'
+import { describeProvider } from '../shared/agent/loopback'
+import { buildToolRegistry, selectChatMode } from '../shared/agent/toolset'
+import { isToolsRejected, runAgentTurn } from '../shared/agent/turn'
 import { loadMemory, loadSettings, loadTasks, saveMemory, saveSettings, saveTasks, toPublicSettings } from './store'
 import { PlaintextKeyRefused } from '../shared/secrets'
 import { cancelTtsQueue, enqueueSynthesize, primePackagedEspeakEnv, ttsAvailable } from './tts'
@@ -54,6 +60,19 @@ const habitatClock = createTaskClock({
     setInteractive(true, { skipGreeting: true })
     captionAndSpeak(formatFireLine(task))
   }
+})
+
+// G2 confirmation broker: the renderer can only answer a prompt main issued (`agent:confirm`), default deny.
+const confirmBroker = createConfirmBroker({
+  send: (prompt) => {
+    if (!overlay || overlay.isDestroyed()) throw new Error('overlay unavailable')
+    setInteractive(true, { skipGreeting: true })
+    sendOverlay('ordis:confirm', prompt)
+  },
+  dismiss: () => sendOverlay('ordis:confirm', null),
+  newId: () => randomUUID(),
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (id) => clearTimeout(id as ReturnType<typeof setTimeout>)
 })
 
 let habitatPinned = false
@@ -271,6 +290,7 @@ function createOverlay(): BrowserWindow {
   })
   loadPage(win, 'index')
   win.once('ready-to-show', () => win.showInactive())
+  win.on('closed', () => confirmBroker.denyAll())
   return win
 }
 
@@ -315,6 +335,7 @@ async function runChat(text: string): Promise<void> {
   }
   abort?.abort()
   abort = new AbortController()
+  confirmBroker.denyAll()
   cancelTtsQueue()
   sendOverlay('ordis:status', 'thinking')
   const canned = canonicalReply(trimmed)
@@ -375,17 +396,50 @@ async function runChat(text: string): Promise<void> {
       const messages = composeMessages(memory, history.slice(0, -1), trimmed)
       const live = new LiveCaptionGuard()
       const prefix = { value: '' }
-      for await (const token of streamChatCompletion({
-        apiBaseUrl: settings.apiBaseUrl,
-        apiKey: settings.apiKey,
-        model: settings.model,
-        temperature: settings.temperature,
-        reasoningEffort: OVERLAY_REASONING_EFFORT,
-        messages,
-        signal: abort.signal
-      })) {
-        for (const chunk of live.push(token)) sendOverlay('ordis:chunk', chunk)
-        speakLiveDelta(live.text, prefix)
+      // G2: with agentToolsEnabled (default off) the model may call read-only tools; off = the original loop below.
+      let plain = selectChatMode(settings) === 'plain'
+      if (!plain) {
+        try {
+          await runAgentTurn({
+            apiBaseUrl: settings.apiBaseUrl,
+            apiKey: settings.apiKey,
+            model: settings.model,
+            temperature: settings.temperature,
+            reasoningEffort: OVERLAY_REASONING_EFFORT,
+            messages,
+            registry: buildToolRegistry({
+              snapshot: () => habitatClock.snapshot(),
+              now: () => Date.now(),
+              // TODO(G1): use the Local Inference Engineer's active-provider descriptor once merged.
+              provider: describeProvider(settings.apiBaseUrl)
+            }),
+            confirm: ({ toolName, summary }) => confirmBroker.request(toolName, summary, CONFIRM_TIMEOUT_MS),
+            signal: abort.signal,
+            onText: (text) => {
+              for (const chunk of live.push(text)) sendOverlay('ordis:chunk', chunk)
+              speakLiveDelta(live.text, prefix)
+            },
+            onToolStatus: (line) => sendOverlay('ordis:chunk', { type: 'status', value: line })
+          })
+        } catch (error) {
+          // Provider refused the request shape (probably `tools`): answer this turn on the plain path.
+          if (!isToolsRejected(error) || live.text !== '' || abort.signal.aborted) throw error
+          plain = true
+        }
+      }
+      if (plain) {
+        for await (const token of streamChatCompletion({
+          apiBaseUrl: settings.apiBaseUrl,
+          apiKey: settings.apiKey,
+          model: settings.model,
+          temperature: settings.temperature,
+          reasoningEffort: OVERLAY_REASONING_EFFORT,
+          messages,
+          signal: abort.signal
+        })) {
+          for (const chunk of live.push(token)) sendOverlay('ordis:chunk', chunk)
+          speakLiveDelta(live.text, prefix)
+        }
       }
       for (const chunk of live.finish()) sendOverlay('ordis:chunk', chunk)
       speakLiveDelta(live.text, prefix)
@@ -432,6 +486,7 @@ function registerIpc(): void {
     if (typeof patch.captionsEnabled === 'boolean') next.captionsEnabled = patch.captionsEnabled
     if (typeof patch.chatterFrequency === 'number') next.chatterFrequency = patch.chatterFrequency
     if (typeof patch.voiceOutEnabled === 'boolean') next.voiceOutEnabled = patch.voiceOutEnabled
+    if (typeof patch.agentToolsEnabled === 'boolean') next.agentToolsEnabled = patch.agentToolsEnabled
     next.voiceInEnabled = false
     // Explicit clear unlinks Harbor without wiping other prefs; omitted apiKey leaves the stored key.
     if (patch.clearApiKey === true) next.apiKey = ''
@@ -458,6 +513,11 @@ function registerIpc(): void {
   ipcMain.handle('settings:test', async () => {
     if (!settings.apiKey.trim()) return { ok: false, error: 'No key stored. Ordis will speak from local precepts.' }
     return health(settings.apiBaseUrl, settings.apiKey)
+  })
+  ipcMain.handle('agent:confirm', (event, confirmId: unknown, approved: unknown): boolean => {
+    // Only the overlay window may answer, and only a pending id that main issued (see confirmBroker).
+    if (!overlay || overlay.isDestroyed() || event.sender !== overlay.webContents) return false
+    return confirmBroker.resolve(confirmId as string, approved === true)
   })
   ipcMain.handle('chat:send', async (_e, text: string) => {
     await runChat(String(text ?? ''))
@@ -523,6 +583,7 @@ if (!gotLock) {
   })
 
   app.on('before-quit', () => {
+    confirmBroker.denyAll()
     stopCursorPoll()
     habitatClock.stop()
     persist()

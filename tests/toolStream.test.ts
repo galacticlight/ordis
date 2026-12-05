@@ -62,7 +62,7 @@ describe('streamChatEvents', () => {
     ])
     expect(error).toBeNull()
     expect(Array.isArray(body.tools)).toBe(true)
-    expect(body.tool_choice).toBe('auto')
+    expect('tool_choice' in body).toBe(false)
     expect(events).toEqual([
       {
         type: 'tool_calls',

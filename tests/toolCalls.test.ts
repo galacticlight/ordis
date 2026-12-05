@@ -36,6 +36,27 @@ describe('ToolCallAccumulator', () => {
     expect(calls[0].id).toBe('call_0')
   })
 
+  it('handles whole calls in one chunk, each reusing index 0 with distinct ids (Ollama-like, synthetic)', () => {
+    const acc = new ToolCallAccumulator()
+    acc.push([{ index: 0, id: 'call_x1', type: 'function', function: { name: 'list_timers', arguments: '{}' } }])
+    acc.push([{ index: 0, id: 'call_x2', type: 'function', function: { name: 'list_reminders', arguments: '{}' } }])
+    expect(acc.finish().map((c) => [c.id, c.name, c.args])).toEqual([
+      ['call_x1', 'list_timers', {}],
+      ['call_x2', 'list_reminders', {}]
+    ])
+  })
+
+  it('same index, no ids, different names: two calls; repeated same name still merges fragments', () => {
+    const acc = new ToolCallAccumulator()
+    acc.push([{ index: 0, function: { name: 'a', arguments: '{"k"' } }])
+    acc.push([{ index: 0, function: { name: 'a', arguments: ':1}' } }])
+    acc.push([{ index: 0, function: { name: 'b', arguments: '{}' } }])
+    expect(acc.finish().map((c) => [c.name, c.args])).toEqual([
+      ['a', { k: 1 }],
+      ['b', {}]
+    ])
+  })
+
   it('accepts the unwrapped llama.cpp shape and object arguments', () => {
     const acc = new ToolCallAccumulator()
     acc.push([{ name: 'python', arguments: { code: 'print(1)' } }])
@@ -70,11 +91,13 @@ describe('request body and SSE chunk parsing', () => {
     expect(chatCompletionsBody({ ...base, tools: [] }).tools).toBeUndefined()
   })
 
-  it('sends tools and defaults tool_choice to auto', () => {
+  it('sends tools; tool_choice only when not the default (Ollama /v1 does not list tool_choice)', () => {
     const tools = [{ type: 'function' as const, function: { name: 't', description: 'd', parameters: { type: 'object' } } }]
     const body = chatCompletionsBody({ ...base, tools })
     expect(body.tools).toEqual(tools)
-    expect(body.tool_choice).toBe('auto')
+    expect('tool_choice' in body).toBe(false)
+    expect('tool_choice' in chatCompletionsBody({ ...base, tools, toolChoice: 'auto' })).toBe(false)
+    expect(chatCompletionsBody({ ...base, tools, toolChoice: 'none' }).tool_choice).toBe('none')
   })
 
   it('parseSseChunk exposes tool_calls and finish_reason; parseSseLine still ignores them', () => {

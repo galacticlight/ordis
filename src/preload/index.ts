@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { PublicSettings, StreamChunk } from '../shared/types'
+import type { ConfirmPrompt } from '../shared/agent/confirmBroker'
 
 export interface OrdisBridge {
   getSettings: () => Promise<PublicSettings>
@@ -17,6 +18,10 @@ export interface OrdisBridge {
   onInteractive: (cb: (next: boolean) => void) => () => void
   onCaptions: (cb: (enabled: boolean) => void) => () => void
   onSettings: (cb: (settings: PublicSettings) => void) => () => void
+  /** G2 confirm prompt: a pending request, or null to clear it. */
+  onConfirm: (cb: (prompt: ConfirmPrompt | null) => void) => () => void
+  /** Answer the pending prompt. Main ignores any id it did not issue. */
+  respondConfirm: (confirmId: string, approved: boolean) => Promise<void>
   onVoice: (cb: (payload: { sampleRate: number; pcm: Uint8Array; speakers?: boolean }) => void) => () => void
 }
 
@@ -42,6 +47,8 @@ const bridge: OrdisBridge = {
   onInteractive: (cb) => subscribe('ordis:interactive', cb),
   onCaptions: (cb) => subscribe('ordis:captions', cb),
   onSettings: (cb) => subscribe('ordis:settings', cb),
+  onConfirm: (cb) => subscribe('ordis:confirm', cb),
+  respondConfirm: (confirmId, approved) => ipcRenderer.invoke('agent:confirm', confirmId, approved === true),
   onVoice: (cb) => subscribe('ordis:voice', cb)
 }
 

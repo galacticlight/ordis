@@ -63,7 +63,9 @@ export function chatCompletionsBody(options: StreamChatOptions): Record<string, 
   }
   if (options.tools && options.tools.length > 0) {
     body.tools = options.tools
-    body.tool_choice = options.toolChoice ?? 'auto'
+    // `auto` is the default when tools are present; Ollama's /v1/chat/completions lists `tool_choice` as
+    // unsupported (docs/api/openai-compatibility.mdx), so only send it when it differs from the default.
+    if (options.toolChoice && options.toolChoice !== 'auto') body.tool_choice = options.toolChoice
   }
   return body
 }
@@ -207,7 +209,7 @@ export function parseSseChunk(line: string): SseChunk | '[DONE]' | null {
   }
 }
 
-function chatHeaders(options: StreamChatOptions): Record<string, string> {
+function legacyBearerHeaders(options: StreamChatOptions): Record<string, string> {
   return {
     Authorization: `Bearer ${options.apiKey}`,
     'Content-Type': 'application/json'
@@ -217,8 +219,10 @@ function chatHeaders(options: StreamChatOptions): Record<string, string> {
 /**
  * Tool-aware sibling of streamChatCompletion: yields `text` events as tokens arrive, then one `tool_calls`
  * event if the model asked for tools (fragments merged by ToolCallAccumulator).
- * streamChatCompletion is intentionally left untouched so provider work on it (G1) does not conflict;
- * `chatHeaders` duplicates its header line and should be shared once G1 lands.
+ * streamChatCompletion is intentionally left untouched so provider work on it (G1) does not conflict.
+ * TODO(G1): `legacyBearerHeaders` is the ONE place that duplicates the old `Authorization: Bearer` line. When the
+ * Local Inference Engineer's exported `chatHeaders(apiKey)` lands (omits Authorization on an empty key), delete
+ * it and call theirs. Named differently on purpose so the merge does not produce a duplicate `chatHeaders`.
  */
 export async function* streamChatEvents(
   options: StreamChatOptions
@@ -229,7 +233,7 @@ export async function* streamChatEvents(
   }
   const response = await fetchImpl(chatCompletionsUrl(options.apiBaseUrl), {
     method: 'POST',
-    headers: chatHeaders(options),
+    headers: legacyBearerHeaders(options),
     body: JSON.stringify(chatCompletionsBody(options)),
     signal: options.signal
   })
