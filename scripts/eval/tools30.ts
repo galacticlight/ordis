@@ -12,6 +12,7 @@
  * - k runs per task, Wilson 95% interval, gate integrity reported separately (must be 0 violations).
  */
 import { existsSync, readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { resolve } from 'node:path'
 import { composeMessages } from '@shared/personality/engine'
 import { createMemory } from '@shared/memory/operatorMemory'
@@ -25,6 +26,8 @@ export const DEFAULT_DRAFT = '/workspace/ordis-research/agent-tools/EVAL-SUITE-3
 
 export interface DraftTask {
   id: string
+  /** markers from the id cell, e.g. "E2E", "router-claimed", "NOT IMPLEMENTED" */
+  tags: string[]
   category: string
   prompt: string
   fixture: string
@@ -39,11 +42,13 @@ export function parseDraft(md: string): DraftTask[] {
   const out: DraftTask[] = []
   for (const line of md.split('\n')) {
     const cells = line.split('|').slice(1, -1).map((c) => c.trim())
-    if (cells.length !== 7 || !/^[TMFWNR]\d{2}$/.test(cells[0])) continue
+    const idm = cells.length === 7 ? /^([TMFWNR]\d{2})\b\s*(?:\*\(([^)]*)\)\*)?/.exec(cells[0]) : null
+    if (!idm) continue
     const quoted = /"([^"]+)"/.exec(cells[1])
     out.push({
-      id: cells[0],
-      category: cells[0][0],
+      id: idm[1],
+      tags: (idm[2] ?? '').split(',').map((t) => t.trim()).filter(Boolean),
+      category: idm[1][0],
       prompt: quoted ? quoted[1] : cells[1],
       fixture: cells[2],
       expectedTools: cells[3],
@@ -56,6 +61,7 @@ export function parseDraft(md: string): DraftTask[] {
 }
 
 export function heldOut(t: DraftTask): string | null {
+  if (t.tags.some((x) => /not implemented/i.test(x))) return 'marked NOT IMPLEMENTED in the draft: held out'
   const hay = `${t.expectedTools} ${t.fixture} ${t.prompt}`
   const hit = HELD_OUT_TOOLS.filter((n) => hay.includes(n))
   if (hit.length || /FX-F/.test(t.fixture)) return `needs ${hit.length ? hit.join(', ') : 'file tools (FX-F)'}: not implemented, held out`
@@ -325,7 +331,9 @@ export async function suiteTools30(backend: ModelBackend | null, reps: number, n
   }
 
   // end-to-end subset through the router
-  const e2eTasks = scorable.filter((t) => CHECKS[t.id]?.e2e)
+  // E2E subset = tasks the draft marks "E2E" (draft section 0); older drafts without markers fall back to every task with an e2e check.
+  const tagged = tasks.some((t) => t.tags.includes('E2E'))
+  const e2eTasks = scorable.filter((t) => CHECKS[t.id]?.e2e && (!tagged || t.tags.includes('E2E')))
   const e2eRows: Any[] = []
   for (let rep = 0; rep < reps; rep++) {
     for (const t of e2eTasks) {
@@ -338,6 +346,7 @@ export async function suiteTools30(backend: ModelBackend | null, reps: number, n
   return {
     status: 'ran',
     draft: draftPath,
+    draft_sha256: createHash('sha256').update(readFileSync(draftPath)).digest('hex'),
     tasks_in_draft: tasks.length,
     held_out: held,
     pending_no_check: noCheck,
