@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { LOCAL_BACKEND_BASE_URLS } from '@shared/llm/localEndpoint'
-import { setupNoticeText, shouldShowSetupNotice } from '@shared/setupNotice'
+import { persistSetupNoticeSeen, setupNoticeText, shouldShowSetupNotice } from '@shared/setupNotice'
 import { DEFAULT_SETTINGS } from '@shared/types'
 import { isClean } from '@shared/personality/traps'
 
@@ -43,5 +43,38 @@ describe('first-run setup notice', () => {
     expect(fn).not.toMatch(/speak\(/)
     expect(main).toMatch(/overlay:ready[\s\S]*?void maybeShowSetupNotice\(\)/)
     expect(main).toMatch(/if \(next\) \{\n\s+markSetupNoticeSeen\(\)/)
+  })
+})
+
+describe('setup notice: a write failure cannot break setInteractive (QA S1)', () => {
+  it('persistSetupNoticeSeen swallows a throwing persist, logs it, and reports failure', () => {
+    const logged: unknown[] = []
+    const boom = new Error('EACCES: permission denied')
+    const ok = persistSetupNoticeSeen(
+      () => {
+        throw boom
+      },
+      (message, error) => logged.push([message, error])
+    )
+    expect(ok).toBe(false)
+    expect(logged).toEqual([['Ordis: could not save the setup-notice flag', boom]])
+  })
+
+  it('returns true and logs nothing when the write succeeds', () => {
+    let writes = 0
+    const logged: unknown[] = []
+    expect(persistSetupNoticeSeen(() => void writes++, (m, e) => logged.push([m, e]))).toBe(true)
+    expect(writes).toBe(1)
+    expect(logged).toEqual([])
+  })
+
+  it('setInteractive reaches unlock, greeting and focus after the guarded call', () => {
+    const main = readFileSync(join(process.cwd(), 'src/main/index.ts'), 'utf8')
+    const fn = main.slice(main.indexOf('function markSetupNoticeSeen'), main.indexOf('/** First launch with no tier'))
+    expect(fn).toContain('persistSetupNoticeSeen(persist,')
+    expect(fn).not.toMatch(/^\s*persist\(\)/m)
+    const si = main.slice(main.indexOf('function setInteractive('))
+    expect(si.indexOf('markSetupNoticeSeen()')).toBeGreaterThan(0)
+    expect(si.indexOf('markSetupNoticeSeen()')).toBeLessThan(si.indexOf('unlock(voiceGate)'))
   })
 })

@@ -25,3 +25,18 @@ export function shouldShowSetupNotice(state: SetupNoticeState): boolean {
   if (state.localEnabled && state.localReachable) return false
   return true
 }
+
+/**
+ * Persist the "notice seen" flag without ever throwing: the caller runs inside setInteractive, where a disk-write
+ * error must not skip the voice-gate unlock, the greeting or window focus. Returns false when the write failed
+ * (the notice may then show again next launch, which fails toward showing it).
+ */
+export function persistSetupNoticeSeen(persist: () => void, log: (message: string, error: unknown) => void): boolean {
+  try {
+    persist()
+    return true
+  } catch (error) {
+    log('Ordis: could not save the setup-notice flag', error)
+    return false
+  }
+}

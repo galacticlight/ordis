@@ -48,7 +48,7 @@ import { cancelTtsQueue, enqueueSynthesize, primePackagedEspeakEnv, ttsAvailable
 import { startOsPlayback } from './playback'
 import { createTaskClock, formatFireLine, handleHabitatTurn } from '../shared/habitat/tasks'
 import { answerClockQuery } from '../shared/habitat/clockQuery'
-import { setupNoticeText, shouldShowSetupNotice } from '../shared/setupNotice'
+import { persistSetupNoticeSeen, setupNoticeText, shouldShowSetupNotice } from '../shared/setupNotice'
 import { setKokoroCache, warmupKokoro } from './kokoro'
 import { canSpeak, consumeGreeting, createVoiceGate, unlock } from '../shared/audio/voiceGate'
 import { isHabitatRequestAllowed, overlayContentSecurityPolicy, type HabitatAllowOrigins } from '../shared/security/habitatRequest'
@@ -236,7 +236,7 @@ function markSetupNoticeSeen(): void {
   if (!setupNoticePending) return
   setupNoticePending = false
   settings = { ...settings, setupNoticeShown: true }
-  persist()
+  persistSetupNoticeSeen(persist, (message, error) => console.error(message, error))
 }
 
 /** First launch with no tier: one caption (no speech, no new UI) saying what to set up. */
