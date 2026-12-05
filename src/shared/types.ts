@@ -61,6 +61,24 @@ export interface OperatorMemory {
    * "dislike:<text>", "fact:<key>=<value>"). v1 files have none; old readers ignore it.
    */
   itemMeta?: Record<string, MemoryItemMeta>
+  /**
+   * Last deleted memory batch, kept so the Operator can undo one forget. Additive; old readers
+   * ignore it. Only the most recent delete is retained.
+   */
+  lastForgotten?: LastForgotten
+}
+
+export interface ForgottenMemoryItem {
+  kind: 'like' | 'dislike' | 'note' | 'fact'
+  text: string
+  factKey?: string
+  meta?: MemoryItemMeta
+}
+
+export interface LastForgotten {
+  items: ForgottenMemoryItem[]
+  forgottenAt: number
+  utterance: string
 }
 
 export interface MemoryItemMeta {

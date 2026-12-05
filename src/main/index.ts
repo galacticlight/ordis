@@ -49,6 +49,7 @@ import { applyLiveDelta, SpeechChunker, splitSentences } from '../shared/voice/s
 import { SpeechQueue } from '../shared/voice/speechQueue'
 import { logSpeechDebug } from '../shared/voice/speechDebug'
 import { startOsPlayback } from './playback'
+import { handleForgetConfirmTurn, type PendingForgetConfirm } from '../shared/memory/operatorMemory'
 import { createTaskClock, formatFireLine, handleHabitatTurn } from '../shared/habitat/tasks'
 import { answerClockQuery } from '../shared/habitat/clockQuery'
 import { persistSetupNoticeSeen, setupNoticeText, shouldShowSetupNotice } from '../shared/setupNotice'
@@ -71,6 +72,7 @@ let settings: AppSettings = { ...DEFAULT_SETTINGS }
 let memory: OperatorMemory = { ...DEFAULT_MEMORY, likes: [], dislikes: [], notes: [], facts: {} }
 let history: ChatMessage[] = []
 let pendingProposals: MemoryProposal[] = []
+let pendingForget: PendingForgetConfirm | undefined
 let abort: AbortController | null = null
 let interactive = false
 let hitHover = false
@@ -510,6 +512,28 @@ async function runChat(text: string): Promise<void> {
     sendOverlay('ordis:status', 'idle')
     return
   }
+  if (pendingForget && pendingForget.candidates.length > 0) {
+    const forgetTurn = handleForgetConfirmTurn(trimmed, memory, pendingForget, Date.now())
+    if (forgetTurn.handled) {
+      pendingForget = forgetTurn.pending
+      if (forgetTurn.memoryChanged) {
+        memory = forgetTurn.memory
+        saveMemory(memory)
+      }
+      history.push(newMessage('operator', trimmed))
+      const full = guardOutgoing(forgetTurn.reply)
+      sendOverlay('ordis:status', 'speaking')
+      for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
+      speak(full)
+      history.push(newMessage('ordis', full))
+      history = capHistory(history)
+      persist()
+      sendOverlay('ordis:status', 'idle')
+      return
+    }
+    // A different command drops the pending forget confirm (nothing was deleted).
+    pendingForget = undefined
+  }
   const proposalTurn = handleProposalTurn(trimmed, { memory, pending: pendingProposals })
   if (proposalTurn.handled) {
     if (proposalTurn.memoryChanged) {
@@ -548,9 +572,11 @@ async function runChat(text: string): Promise<void> {
     tasks: habitatClock.snapshot(),
     now: Date.now(),
     voiceOutEnabled: settings.voiceOutEnabled,
-    hasApiKey: Boolean(settings.apiKey.trim())
+    hasApiKey: Boolean(settings.apiKey.trim()),
+    pendingForget
   })
   if (habitat.handled) {
+    pendingForget = habitat.pendingForget
     memory = habitat.memory
     saveMemory(memory)
     habitatClock.replace(habitat.tasks)
