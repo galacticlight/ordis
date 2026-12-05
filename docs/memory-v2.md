@@ -61,7 +61,7 @@ Format and retrieval-only harness: `eval/recall/README.md`, `eval/recall/harness
 
 ## 5. Assumptions
 - A1. 40 turns is the right persisted cap (copied from the RAM cap; not user-validated).
-- A2. Plaintext-at-rest (0600) is acceptable for history, as for memory.json today; encryption via `safeStorage` is possible but not proposed yet.
+- A2. Plaintext-at-rest (0600) is acceptable for history and memory.json; encryption via `safeStorage` is possible but not proposed yet.
 - A3. The network guard catches calls made through the patched module exports; a library holding a pre-captured reference, or native code opening sockets, would bypass it. The probe and the test import Transformers.js after the guard is installed.
 - A4. Main-process wiring is verified by a source-guard test and code reading; the Electron app was not launched on the box (no display).
 
@@ -119,6 +119,10 @@ bakery" (newer) was moved ahead of a correct Mara note, i.e. same subject, diffe
 update. Runtime injects k=5 (`MEMORY_INJECT_K`), where hits are unchanged, so recency is **on** in the prompt
 path. Caveat: the rule was tuned on this same set (no held-out split), so these numbers flatter it.
 
+**Dev CEO decision (PR #5):** keep recency on the shipped BM25 path. Rationale (held-out, section 11, Linux
+x86 box, not M1): stale-correct 1/10 → 5/10 at the cost of one hit (32/42 → 31/42 at k=5; 28/42 → 27/42 at
+k=3). The shipped prompt uses k=5.
+
 ### 6.3 (b) Local embedder (Transformers.js, eval-only model copy)
 - Model: `Xenova/all-MiniLM-L6-v2` at revision `751bff37182d3f1213fa05d7196b954e230abad9`. Licence
   **Apache-2.0**: Hub API tag `license:apache-2.0` and README front matter `license: apache-2.0`
@@ -154,13 +158,14 @@ path. Caveat: the rule was tuned on this same set (no held-out split), so these 
   sister outrank one of the expected notes) and r-018 (temporal stale: old 10 km note still ranks above the
   half-marathon note).
 - Abstain: cosine ranking always returns k items (0/6 empty), so "not in memory" questions get filler.
-  Needs a similarity floor, tuned on a held-out split, not on this set.
+  A similarity floor was tried (section 9.2) and removed after it failed on held-out; abstain will be
+  handled end-to-end with the Evaluation Lead.
 - Cost: 172 ms per query on the box (50 queries; 1 + 55 single-text fp32 embeddings each, no caching),
   measured with `Date.now()` around `runRetrievalEval`. Item vectors can be cached at save time (then one
   embedding per turn); Mac timing unmeasured.
-- The prompt path still uses BM25 + recency (embedder off by default, as asked). Turning it on needs:
-  Dev CEO / Prince decision on bundling ~90 MB (fp32) or validating q8 on the M1, a vector cache, and an
-  abstain floor.
+- The prompt path still uses BM25 + recency (embedder off by default, as asked; recency kept, see 6.2).
+  Turning the embedder on needs a Dev CEO / Prince decision on bundling ~90 MB (fp32) or validating q8
+  on the M1, plus the vector cache.
 
 ## 7. Next-design improvements (from the measurements)
 1. Hold out part of the set (or get a second set from the Evaluation Lead) before tuning anything further;
@@ -168,7 +173,7 @@ path. Caveat: the rule was tuned on this same set (no held-out split), so these 
 2. Test q8 on the M1. If it is stable there, bundle 23 MB instead of 90 MB.
 3. Add per-item `createdAt` to OperatorMemory (schema v2, with migration) so recency does not depend on
    array order, and so facts overwritten by key keep history.
-4. Similarity floor for abstain; then end-to-end recall with a model (Evaluation Lead's R6 harness).
+4. Handle abstain end-to-end with the Evaluation Lead (a similarity floor was tried and removed; section 9.2).
 
 ## 8. Phase 2 status (built on this branch)
 - **Clear conversation history** (`73373ec`): Settings button (with confirm dialog) → `history:clear` IPC →
@@ -186,7 +191,7 @@ path. Caveat: the rule was tuned on this same set (no held-out split), so these 
   command is the confirmation. `proposalsFromModelOutput` defines the model-proposal contract; the
   extraction call itself is not wired.
 
-## 9. Phase 3 (schema v2, abstain floor, vector cache)
+## 9. Phase 3 (schema v2, abstain-floor experiment, vector cache)
 
 ### 9.1 Memory schema v2 (`cf7c083`)
 - Pattern source: Nomo's additive v4 -> v5 migration, `/workspace/nomo-lift-data-dev/src/migrate.ts:25-48`
@@ -209,7 +214,13 @@ path. Caveat: the rule was tuned on this same set (no held-out split), so these 
 - Note: memory.json itself is still written 0644 (unchanged from main); history, proposals, backup and
   vectors are 0600. Recommend 0600 for memory.json too (not changed here).
 
-### 9.2 Abstain floor (`41977fa`). TUNING-SET numbers (recall.v1, the set the rule was chosen on)
+### 9.2 Abstain floor — recorded negative result (removed from this PR)
+The floor shipped in `41977fa` and was **removed from the code** after held-out evaluation (Dev CEO
+decision, PR #5). Measurements below are kept as a recorded negative result. They were produced on a
+Linux x86 box, not the M1. Abstain will be handled end-to-end with the Evaluation Lead; do not retune
+this rule on held-out or put it back without a new held-out set.
+
+TUNING-SET numbers (recall.v1, the set the rule was chosen on):
 - Raw top-1 cosine does not separate: abstain top-1 {0.269, 0.313, 0.364, 0.647, 0.661, 0.713} vs answerable
   lowest {0.266, 0.317, 0.321, …}. The top-1 z-score (top cosine vs mean/sd over all items) does: abstain
   {2.42, 2.60, 3.78, 3.99, 4.96, 5.03} vs answerable lowest {2.72, 2.84, 3.07, …}. Floor frozen at
@@ -217,7 +228,8 @@ path. Caveat: the rule was tuned on this same set (no held-out split), so these 
 - Found while testing: the largest possible top-1 z over n items is sqrt(n - 1), so for n <= 8 a 2.65 floor
   would always abstain. The floor only applies from 20 items up (`EMBED_ABSTAIN_MIN_ITEMS`).
 - BM25 top-1 floor 2.8 tried: abstain empty 2/6 -> 4/6 but hits 36/44 -> 33/44 at k=5, so it stays off.
-- Command: `npx vite-node eval/recall/compare.ts --floors --embed /workspace/ordis-memv2-models`.
+- Command (at the time; `--floors` and the floor column have since been removed from `compare.ts`):
+  `npx vite-node eval/recall/compare.ts --floors --embed /workspace/ordis-memv2-models`.
 
 | tuning set, k=5 | embed+recency | embed+recency+floor | bm25+recency | bm25+recency+floor 2.8 |
 |---|---|---|---|---|
@@ -354,8 +366,8 @@ Findings (held-out):
 - Recency holds for staleness (BM25 1/10 -> 5/10; embed 2/10 -> 8/10) but costs one BM25 hit at each k
   (preference at k=3, multi at k=5), the same same-subject-different-attribute failure seen on v1 (r-020).
   With the embedder it costs nothing.
-- **The abstain floor did not generalise:** abstain 0/12 -> 1/12 and one paraphrase hit lost (39 -> 38 at
-  k=5). The 0.07 z margin on v1 was too thin. It stays tied to the embedder (off at runtime); recommend not
-  relying on it, and solving abstain end-to-end instead.
+- **The abstain floor did not generalise (recorded negative result; logic removed from this PR):**
+  abstain 0/12 -> 1/12 and one paraphrase hit lost (39 -> 38 at k=5). The 0.07 z margin on v1 was too thin.
+  Dev CEO decision: remove the floor; handle abstain end-to-end with the Evaluation Lead.
 - Trade study (section 10) update: held-out confirms the recall gap behind B's recall rating. The
   recommendation is unchanged (A for this PR; revisit B after the M1 checklist and an app-size number).
