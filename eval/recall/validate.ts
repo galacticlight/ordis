@@ -17,8 +17,8 @@ export function loadCorpus(file: string): MemoryItem[] {
   return JSON.parse(readFileSync(file, 'utf8')) as MemoryItem[]
 }
 
-/** Structural checks for recall.v1.jsonl. Returns a list of problems (empty = valid). */
-export function validateRecallSet(items: readonly RecallItem[], corpus: readonly MemoryItem[], count = 50): string[] {
+/** Structural checks for a recall JSONL set. `count`, when passed, must match `items.length`. */
+export function validateRecallSet(items: readonly RecallItem[], corpus: readonly MemoryItem[], count?: number): string[] {
   const problems: string[] = []
   const byId = new Map(corpus.map((m) => [m.id, m.text]))
   if (byId.size !== corpus.length) problems.push('corpus ids are not unique')
