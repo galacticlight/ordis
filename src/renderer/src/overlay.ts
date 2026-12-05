@@ -2,6 +2,7 @@ import './overlay.css'
 import { OrdisAvatar } from './avatar/OrdisAvatar'
 import { harborLinkCue } from '../../shared/harborCue'
 import type { CompanionStatus, PublicSettings } from '../../shared/types'
+import { createPushToTalk } from './pushToTalk'
 
 function must<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id)
@@ -20,6 +21,7 @@ const chrome = must<HTMLDivElement>('chrome')
 const btnSettings = must<HTMLButtonElement>('btn-settings')
 const btnTuck = must<HTMLButtonElement>('btn-tuck')
 const harborCue = must<HTMLDivElement>('harbor-cue')
+const btnPtt = must<HTMLButtonElement>('btn-ptt')
 
 const scene = new OrdisAvatar(canvas, { renderPath: OrdisAvatar.resolveRenderPath() })
 let captionsEnabled = true
@@ -140,7 +142,15 @@ function setCaption(text: string): void {
 
 function applyHarborCue(settings: PublicSettings): void {
   harborCue.textContent = harborLinkCue(settings.hasApiKey)
+  ptt.setEnabled(settings.voiceInReleased && settings.voiceInEnabled)
 }
+
+const ptt = createPushToTalk(btnPtt, {
+  onListening: (active) => {
+    scene.setStatus(active ? 'listening' : 'idle')
+    if (active) setCaption('Listening, Operator…')
+  }
+})
 
 let hoverArmed = true
 let lastHitHover: boolean | null = null
@@ -242,6 +252,10 @@ window.ordis.onInteractive((next) => {
 window.ordis.onVoice((payload) => {
   const pcm = payload.pcm instanceof Uint8Array ? payload.pcm : new Uint8Array(payload.pcm)
   enqueueVoice(payload.sampleRate, pcm, Boolean(payload.speakers))
+})
+window.ordis.onHeard((text) => {
+  spoken = ''
+  setCaption(`“${text}”`)
 })
 window.ordis.onCaptions((enabled) => {
   captionsEnabled = enabled

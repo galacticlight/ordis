@@ -18,6 +18,12 @@ export interface OrdisBridge {
   onCaptions: (cb: (enabled: boolean) => void) => () => void
   onSettings: (cb: (settings: PublicSettings) => void) => () => void
   onVoice: (cb: (payload: { sampleRate: number; pcm: Uint8Array; speakers?: boolean }) => void) => () => void
+  /** G6 push-to-talk. Main refuses all of these unless voice-in is released and enabled. */
+  pttStart: () => Promise<boolean>
+  pttChunk: (pcm16k: Float32Array) => void
+  pttEnd: () => Promise<void>
+  pttCancel: () => Promise<void>
+  onHeard: (cb: (text: string) => void) => () => void
 }
 
 function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
@@ -42,7 +48,12 @@ const bridge: OrdisBridge = {
   onInteractive: (cb) => subscribe('ordis:interactive', cb),
   onCaptions: (cb) => subscribe('ordis:captions', cb),
   onSettings: (cb) => subscribe('ordis:settings', cb),
-  onVoice: (cb) => subscribe('ordis:voice', cb)
+  onVoice: (cb) => subscribe('ordis:voice', cb),
+  pttStart: () => ipcRenderer.invoke('voice:ptt-start'),
+  pttChunk: (pcm16k) => ipcRenderer.send('voice:ptt-chunk', pcm16k),
+  pttEnd: () => ipcRenderer.invoke('voice:ptt-end'),
+  pttCancel: () => ipcRenderer.invoke('voice:ptt-cancel'),
+  onHeard: (cb) => subscribe('ordis:heard', cb)
 }
 
 contextBridge.exposeInMainWorld('ordis', bridge)

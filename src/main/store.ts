@@ -13,6 +13,8 @@ import {
 import { localSettingsFromEnv, normalizeLocalSettings } from '../shared/llm/localEndpoint'
 import { createMemory, parseMemoryJson, serializeMemoryJson } from '../shared/memory/operatorMemory'
 import { normalizeTasks, type HabitatTask } from '../shared/habitat/tasks'
+import { effectiveVoiceIn, VOICE_IN_RELEASED } from '../shared/voice/policy'
+import { parseVoiceInWhisperModel } from '../shared/voice/whisperModels'
 
 function dir(): string {
   const d = app.getPath('userData')
@@ -86,13 +88,19 @@ export function loadSettings(): AppSettings {
   } catch {
     // keep defaults
   }
-  base.voiceInEnabled = false
+  base.voiceInEnabled = effectiveVoiceIn(base.voiceInEnabled)
+  base.voiceInWhisperModel = parseVoiceInWhisperModel(base.voiceInWhisperModel)
   return base
 }
 
 export function saveSettings(next: AppSettings): void {
   const packed = packSecret(next.apiKey, electronSecretBox())
-  const publicBit = { ...next, apiKey: undefined, voiceInEnabled: false }
+  const publicBit = {
+    ...next,
+    apiKey: undefined,
+    voiceInEnabled: effectiveVoiceIn(next.voiceInEnabled),
+    voiceInWhisperModel: parseVoiceInWhisperModel(next.voiceInWhisperModel)
+  }
   delete (publicBit as { apiKey?: string }).apiKey
   writeFileAtomic(settingsFile(), JSON.stringify(publicBit, null, 2))
   writeFileAtomic(secretsFile(), JSON.stringify(packed, null, 2), 0o600)
@@ -118,7 +126,9 @@ export function toPublicSettings(settings: AppSettings): PublicSettings {
     captionsEnabled: settings.captionsEnabled,
     chatterFrequency: settings.chatterFrequency,
     voiceOutEnabled: settings.voiceOutEnabled,
-    voiceInEnabled: settings.voiceInEnabled,
+    voiceInEnabled: effectiveVoiceIn(settings.voiceInEnabled),
+    voiceInWhisperModel: parseVoiceInWhisperModel(settings.voiceInWhisperModel),
+    voiceInReleased: VOICE_IN_RELEASED,
     hasApiKey: settings.apiKey.trim().length > 0
   }
 }

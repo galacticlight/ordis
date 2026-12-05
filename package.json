@@ -22,11 +22,14 @@
     "test:watch": "vitest",
     "lint": "eslint . --ext .ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "bench:first-token": "node scripts/benchFirstToken.mjs"
+    "bench:first-token": "node scripts/benchFirstToken.mjs",
+    "voice:latency": "vite-node scripts/voice-latency/harness.ts --",
+    "voice:synthetic-fixtures": "vite-node scripts/voice-latency/make-synthetic-fixtures.ts --"
   },
   "dependencies": {
     "@huggingface/transformers": "^3.5.1",
     "kokoro-js": "^1.2.1",
+    "onnxruntime-node": "^1.21.0",
     "three": "^0.170.0",
     "yaml": "^2.6.1"
   },
