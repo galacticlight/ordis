@@ -12,7 +12,7 @@ import { harborLinkCue } from '@shared/harborCue'
 import { offlineReply, shouldUseOffline } from '@shared/personality/engine'
 import { packSecret, type SecretBox } from '@shared/secrets'
 import { overlayContentSecurityPolicy } from '@shared/security/habitatRequest'
-import { KOKORO_DEVICE, KOKORO_DTYPE } from '../src/main/kokoro'
+import { KOKORO_DEVICE, preferredKokoroDtype } from '../src/main/kokoro'
 import { espeakLookupCandidates } from '../src/main/tts'
 
 const root = process.cwd()
@@ -151,12 +151,13 @@ describe('session pin stays off api.x.ai', () => {
 })
 
 describe('packaged voice extras', () => {
-  it('kokoro uses device cpu and dtype q8, logs misses, and extraResources include onnx plus espeak-ng', () => {
+  it('kokoro uses device cpu, selects dtype by arch, logs misses, and extraResources include onnx plus espeak-ng', () => {
     expect(KOKORO_DEVICE).toBe('cpu')
-    expect(KOKORO_DTYPE).toBe('q8')
+    expect(preferredKokoroDtype('x64')).toBe('fp32')
+    expect(preferredKokoroDtype('arm64')).toBe('q8')
     const kokoro = readFileSync(join(root, 'src/main/kokoro.ts'), 'utf8')
     expect(kokoro).toMatch(/device:\s*KOKORO_DEVICE/)
-    expect(kokoro).toMatch(/dtype:\s*KOKORO_DTYPE/)
+    expect(kokoro).toMatch(/dtype,\s*\n\s*device:\s*KOKORO_DEVICE/)
     expect(kokoro).not.toMatch(/device:\s*['"]wasm['"]/)
     expect(kokoro).toContain('console.error')
     const builder = readFileSync(join(root, 'electron-builder.yml'), 'utf8')

@@ -819,7 +819,7 @@ if (!gotLock) {
     memory = loadMemory()
     history = loadHistory()
     pendingProposals = loadProposals()
-    setKokoroCache(join(app.getPath('userData'), 'kokoro'))
+    setKokoroCache(join(app.getPath('userData'), 'kokoro'), { appVersion: app.getVersion() })
     primePackagedEspeakEnv()
     warmupKokoro()
     registerIpc()

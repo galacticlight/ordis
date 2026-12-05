@@ -32,12 +32,27 @@ export function isLocalBackend(value: unknown): value is LocalBackend {
   return value === 'llamacpp' || value === 'mlx' || value === 'ollama'
 }
 
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1'])
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', '[::1]', '::1'])
 
-/** True only for http(s) URLs whose host is loopback. Anything else is refused by the local tier. */
-export function isLoopbackUrl(url: string): boolean {
+/**
+ * Rewrite the literal hostname `localhost` to `127.0.0.1`. No DNS or hosts-file lookup:
+ * only the exact hostname string `localhost` is changed (not localhost.evil.com).
+ */
+export function canonicalizeLoopbackUrl(url: string): string {
   try {
     const parsed = new URL(url)
+    if (parsed.hostname !== 'localhost') return url
+    parsed.hostname = '127.0.0.1'
+    return parsed.href.replace(/\/+$/, '')
+  } catch {
+    return url
+  }
+}
+
+/** True only for http(s) URLs whose host is loopback after canonicalization. */
+export function isLoopbackUrl(url: string): boolean {
+  try {
+    const parsed = new URL(canonicalizeLoopbackUrl(url))
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
     if (parsed.username || parsed.password) return false
     return LOOPBACK_HOSTS.has(parsed.hostname)
@@ -54,7 +69,7 @@ export function isLoopback(baseUrl: string): boolean {
 /** Configured base URL wins; empty means the backend default. */
 export function resolveLocalBaseUrl(backend: LocalBackend, configured: string): string {
   const trimmed = configured.trim()
-  return (trimmed || LOCAL_BACKEND_BASE_URLS[backend]).replace(/\/+$/, '')
+  return canonicalizeLoopbackUrl((trimmed || LOCAL_BACKEND_BASE_URLS[backend]).replace(/\/+$/, ''))
 }
 
 export interface LocalProbe {
@@ -73,14 +88,15 @@ export async function probeLocal(
   baseUrl: string,
   options: { timeoutMs?: number; fetchImpl?: typeof fetch } = {}
 ): Promise<LocalProbe> {
-  if (!isLoopbackUrl(baseUrl)) {
+  const canonical = canonicalizeLoopbackUrl(baseUrl.replace(/\/+$/, ''))
+  if (!isLoopbackUrl(canonical)) {
     return { ok: false, models: [], error: 'local endpoint is not loopback; refused' }
   }
   const fetchImpl = options.fetchImpl ?? globalThis.fetch
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? LOCAL_PROBE_TIMEOUT_MS)
   try {
-    const response = await fetchImpl(`${baseUrl.replace(/\/+$/, '')}/models`, { signal: controller.signal, ...NO_REDIRECT })
+    const response = await fetchImpl(`${canonical}/models`, { signal: controller.signal, ...NO_REDIRECT })
     if (!response.ok) return { ok: false, models: [], error: `local health ${response.status}` }
     const json = (await response.json().catch(() => ({}))) as { data?: { id?: unknown }[] }
     const models = (json.data ?? []).map((row) => row.id).filter((id): id is string => typeof id === 'string')
