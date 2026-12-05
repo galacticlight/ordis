@@ -94,7 +94,7 @@ the run; matches the Evaluation Lead's reported numbers.
 
 ### 6.2 (a) Newer-over-superseded preference
 - Timestamp finding: OperatorMemory stores no per-item time, only a whole-object `updatedAt`
-  (`src/shared/types.ts:60-68`). Notes/likes/dislikes are append-only arrays (`rememberNote` pushes,
+  (`src/shared/types.ts:28-36`, interface `OperatorMemory`). Notes/likes/dislikes are append-only arrays (`rememberNote` pushes,
   `src/shared/memory/operatorMemory.ts:65-73`; `applyProposal` pushes, `src/shared/memory/proposals.ts`),
   so array index is the recency signal. `MemoryItem.createdAt` (optional ordinal) is set from that index in
   `itemsFromMemory`; the eval uses list position (the README defines array order as time order). Facts are
@@ -118,3 +118,54 @@ with the question; a paraphrase problem). Regression at k=3 only: r-020 ("two Ma
 bakery" (newer) was moved ahead of a correct Mara note, i.e. same subject, different attribute, treated as an
 update. Runtime injects k=5 (`MEMORY_INJECT_K`), where hits are unchanged, so recency is **on** in the prompt
 path. Caveat: the rule was tuned on this same set (no held-out split), so these numbers flatter it.
+
+### 6.3 (b) Local embedder (Transformers.js, eval-only model copy)
+- Model: `Xenova/all-MiniLM-L6-v2` at revision `751bff37182d3f1213fa05d7196b954e230abad9`. Licence
+  **Apache-2.0**: Hub API tag `license:apache-2.0` and README front matter `license: apache-2.0`
+  (https://huggingface.co/api/models/Xenova/all-MiniLM-L6-v2, opened 2026-12-04); upstream
+  `sentence-transformers/all-MiniLM-L6-v2` is also tagged `license:apache-2.0`
+  (https://huggingface.co/api/models/sentence-transformers/all-MiniLM-L6-v2).
+- Size (`stat -c %s`): `onnx/model.onnx` (fp32) 90,387,606 bytes; `onnx/model_quantized.onnx` (q8)
+  22,972,370 bytes; tokenizer.json 711,661 bytes. Fetched once with curl for the eval into
+  `/workspace/ordis-memv2-models` (box only, not committed, not bundled). Retrieval loads it with
+  `allowRemoteModels = false` (`src/main/localEmbedder.ts`).
+- **Finding: q8 is unreliable on the eval box.** Same text, same process, repeated calls: 64 of 105
+  vectors differed, min cosine -0.10 (Node 24.22.1); 9 of 105, min cosine 0.12 under Node 20.20.2
+  (`npx node@20`). Single-thread / no-graph-optimisation session options did not fix it across processes.
+  fp32: 0 of 105 differed in two runs. So the embedder defaults to fp32; q8 on the M1 is **untested**.
+- Zero network: `ORDIS_EMBED_MODEL_ROOT=/workspace/ordis-memv2-models npx vitest run tests/localEmbedderReal.test.ts`
+  runs the real model under the network guard (0 calls). Skipped when the env var is unset (CI).
+- Command: `npx vite-node eval/recall/compare.ts --embed /workspace/ordis-memv2-models`; run twice,
+  outputs byte-identical (`diff`). Embed rows below; bm25 rows are in 6.1/6.2.
+
+| category | embed k=3 | embed+recency k=3 | embed k=5 | embed+recency k=5 |
+|---|---|---|---|---|
+| fact | 6/6 | 6/6 | 6/6 | 6/6 |
+| paraphrase | **7/7** | **7/7** | **7/7** | **7/7** |
+| temporal | 6/6, stale 2/6 | 6/6, stale **5/6** | 6/6, stale 2/6 | 6/6, stale **5/6** |
+| multi | 5/6 | 5/6 | 5/6 | 5/6 |
+| distractor | 6/6 | 6/6 | 6/6 | 6/6 |
+| abstain (empty) | 0/6 | 0/6 | 0/6 | 0/6 |
+| preference | 6/6 | 6/6 | 6/6 | 6/6 |
+| disambiguation | 7/7 | 7/7 | 7/7 | 7/7 |
+| **all scored** | **43/44** | **43/44** | **43/44** | **43/44** |
+
+- Remaining misses with embed+recency, k=5: r-020 (multi, "two Maras": the bakery and violin notes about the
+  sister outrank one of the expected notes) and r-018 (temporal stale: old 10 km note still ranks above the
+  half-marathon note).
+- Abstain: cosine ranking always returns k items (0/6 empty), so "not in memory" questions get filler.
+  Needs a similarity floor, tuned on a held-out split, not on this set.
+- Cost: 172 ms per query on the box (50 queries; 1 + 55 single-text fp32 embeddings each, no caching),
+  measured with `Date.now()` around `runRetrievalEval`. Item vectors can be cached at save time (then one
+  embedding per turn); Mac timing unmeasured.
+- The prompt path still uses BM25 + recency (embedder off by default, as asked). Turning it on needs:
+  Dev CEO / Prince decision on bundling ~90 MB (fp32) or validating q8 on the M1, a vector cache, and an
+  abstain floor.
+
+## 7. Next-design improvements (from the measurements)
+1. Hold out part of the set (or get a second set from the Evaluation Lead) before tuning anything further;
+   recency and the embedder were both judged on the same 50 items.
+2. Test q8 on the M1. If it is stable there, bundle 23 MB instead of 90 MB.
+3. Add per-item `createdAt` to OperatorMemory (schema v2, with migration) so recency does not depend on
+   array order, and so facts overwritten by key keep history.
+4. Similarity floor for abstain; then end-to-end recall with a model (Evaluation Lead's R6 harness).

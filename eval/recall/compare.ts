@@ -1,8 +1,8 @@
 /**
  * Before/after retrieval comparison on recall.v1.jsonl (G9 fail-fast loop). Same set, same k values.
  * Run: npx vite-node eval/recall/compare.ts [--embed <modelRoot>]
- * Configs: bm25 (pre-v2 ranking), bm25+recency (newer-over-superseded), and, with --embed, the local
- * embedder (+recency only applies to the keyword fallback). No figure here is a target or a pass.
+ * Configs: bm25 (pre-v2 ranking), bm25+recency (newer-over-superseded), and, with --embed <root>, the
+ * local fp32 embedder with and without the same recency rule. No figure here is a target or a pass.
  */
 import { join } from 'node:path'
 import type { Embedder } from '../../src/shared/memory/retrieval'
@@ -43,7 +43,8 @@ async function main(): Promise<void> {
     const { createLocalEmbedder } = await import('../../src/main/localEmbedder')
     const embedder = await createLocalEmbedder(process.argv[at + 1] ?? '')
     if (!embedder) throw new Error('embedder unavailable: model files not found locally')
-    configs.push({ name: 'embed', opts: { embedder } })
+    configs.push({ name: 'embed', opts: { embedder, recency: false } })
+    configs.push({ name: 'embed+recency', opts: { embedder, recency: true } })
   }
   console.log(`items=${items.length}`)
   await table(items, configs, [3, 5])

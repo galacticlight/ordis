@@ -170,8 +170,8 @@ export async function retrieve(
     const ranked = items
       .map((item, i) => ({ item, score: cosine(qv, iv[i]) }))
       .sort((a, b) => b.score - a.score)
-      .slice(0, k)
-    return { method: 'embedding', items: ranked }
+    const top = opts.recency === false ? ranked.slice(0, k) : preferNewer(ranked.slice(0, k * 2), items).slice(0, k)
+    return { method: 'embedding', items: top }
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)
     return { method: 'bm25', items: keyword(), fallbackReason: reason }
