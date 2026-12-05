@@ -39,7 +39,7 @@ Multi-memory items need no change: `expected_memory_ids` already holds 2+ ids an
 - Items were written before any retrieval run and not edited afterwards to change a score.
 - Abstain items are **not scored by retrieval** (`hit` is null): a retriever has no "nothing relevant" threshold today. `run.ts` reports how many abstain items returned no memory at all, for information only.
 
-Run (from the repo root, offline): `npx vite-node eval/recall/run.ts [--set v1|heldout] [k ...]` and
+Run (from the repo root, offline): `npx vite-node eval/recall/run.ts [--set v1|heldout] [--recency] [k ...]` and
 `npx vite-node eval/recall/compare.ts [--set v1|heldout] [--embed <modelRoot>]`. Default `--set` is `v1`.
 Tests: `npx vitest run tests/recallSetV1.test.ts tests/recallHeldoutV1.test.ts`.
 
@@ -52,7 +52,7 @@ Tests: `npx vitest run tests/recallSetV1.test.ts tests/recallHeldoutV1.test.ts`.
 - `recall.corpus.heldout.v1.json` is a **separate** 78-memory store. Same id scheme as v1 (`like:N`, `dislike:N`, `note:N`, `fact:<key>`). Every item carries the whole held-out corpus in `memories`, in corpus order (later notes are newer).
 - Weighted toward `abstain` and `temporal`. Abstain items are near-misses: the topic is in the store, the asked value is not. Each temporal item has **two** earlier updates in `superseded_memory_ids` (three versions of the fact).
 - Categories: `fact` 5, `paraphrase` 6, `temporal` 10, `multi` 5, `distractor` 5, `abstain` 12, `preference` 5, `disambiguation` 6 (counts from `jq -r .category eval/recall/recall.heldout.v1.jsonl | sort | uniq -c`).
-- Items were written before any retrieval run on this split and must not be edited afterwards to change a score. The freeze commit is the first commit on `eval/recall-heldout-v1` that adds these files.
+- Items were written before any retrieval run on this split and must not be edited afterwards to change a score. Frozen at `38a8d94a4b88cd3ec1b97bac33c6a881053af64d` (short `38a8d94`) on `eval/recall-heldout-v1`. Do not edit the items to change a score.
 - Same retrieval scoring as v1: abstain is not scored (`hit` is null); `run.ts` / `compare.ts` still report how many abstain items returned no memory, for information only.
 
 ## Two scores

@@ -1,7 +1,8 @@
 /**
  * Offline BM25 retrieval run. Prints validation problems, then hit@k per category.
- * Run: npx vite-node eval/recall/run.ts [--set v1|heldout] [k ...]
- * Default set is v1; default k is 3 5. No score here is a target.
+ * Run: npx vite-node eval/recall/run.ts [--set v1|heldout] [--recency] [k ...]
+ * Default set is v1; default k is 3 5. Default ranking is BM25 without recency;
+ * pass --recency for the prompt-path rule. No score here is a target.
  */
 import { join } from 'node:path'
 import { loadRecallSet, runRetrievalEval } from './harness'
@@ -10,17 +11,19 @@ import { loadCorpus, validateRecallSet, V1_CATEGORIES } from './validate'
 
 async function main(): Promise<void> {
   const { set, rest } = parseRecallArgs(process.argv.slice(2))
+  const recency = rest.includes('--recency')
+  const ks = rest.filter((a) => a !== '--recency').map(Number).filter(Boolean)
   const spec = RECALL_SETS[set]
   const items = loadRecallSet(join(__dirname, spec.items))
   const problems = validateRecallSet(items, loadCorpus(join(__dirname, spec.corpus)), items.length)
   console.log(`set=${spec.label} file=${spec.items} items=${items.length} validation_problems=${problems.length}`)
   problems.forEach((p) => console.log(`  ${p}`))
   if (problems.length) process.exit(1)
-  const ks = rest.map(Number).filter(Boolean)
   for (const k of ks.length ? ks : [3, 5]) {
-    const r = await runRetrievalEval(items, { k })
+    const r = await runRetrievalEval(items, { k, recency })
+    const label = recency ? 'BM25+recency (no embedder)' : 'BM25 (no embedder, recency off)'
     console.log(
-      `\nBM25 (no embedder), k=${k}: hit ${r.hits}/${r.scored} scored; ${items.length - r.scored} unscored (abstain)`
+      `\n${label}, k=${k}: hit ${r.hits}/${r.scored} scored; ${items.length - r.scored} unscored (abstain)`
     )
     for (const cat of V1_CATEGORIES) {
       const rows = r.rows.filter((_, i) => items[i].category === cat)
