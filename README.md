@@ -106,6 +106,7 @@ tests/            vitest — traps, loyalty, precepts, memory, SSE parser, radio
 - **UI thread:** rAF cube + DOM. No LLM work. Tokens arrive over IPC.
 - **Idle:** cube skips every other frame, backgroundThrottling on, WebGL low-power.
 - **Speech faults:** traps.ts detects capital-letter rage splices, gore, and buried-self speech. A brief ALL-CAPS outburst immediately repaired with "...uh," is a permitted occasional theatrical slip in the system prompt, never in forget, timer, reminder, error, or offline-honesty lines. Uncorrected rage still fails CI. Asking to perform a broken voice is refused in-character. There is no runtime fault injector.
+- **Cephalon voice effect:** on by default (intensity 0.5). A persistent WebAudio graph (chorus 2–8 ms, slow LFO, gentle vibrato and tremolo, light presence/shelf) plays in the overlay when the effect is on; the native afplay path is used when it is off. A short flutter may color a caps slip only. The mercury envelope taps the dry buffer at playback start. Not ear-verified on an M1 from this change.
 
 ## Scripts
 

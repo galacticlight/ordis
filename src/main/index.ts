@@ -49,6 +49,8 @@ import { applyLiveDelta, SpeechChunker, splitSentences } from '../shared/voice/s
 import { SpeechQueue } from '../shared/voice/speechQueue'
 import { logSpeechDebug } from '../shared/voice/speechDebug'
 import { startOsPlayback } from './playback'
+import { applySlipGlitch, cephalonEffectActive, clampCephalonIntensity } from '../shared/audio/cephalonVoice'
+import type { PlayHandle, SpeechPcm } from '../shared/voice/speechQueue'
 import { handleForgetConfirmTurn, type PendingForgetConfirm } from '../shared/memory/operatorMemory'
 import { createTaskClock, formatFireLine, handleHabitatTurn, handleTaskCancelConfirmTurn, type PendingTaskCancel } from '../shared/habitat/tasks'
 import { answerClockQuery } from '../shared/habitat/clockQuery'
@@ -347,23 +349,63 @@ function speechGateOpen(): boolean {
  * already-synthesized sentences are joined so a backlog plays without player-restart gaps, and
  * cancelSpeech() stops the player and drops everything queued (barge-in hook).
  */
+function voiceEffectOn(): boolean {
+  return cephalonEffectActive(settings.cephalonVoiceEnabled, settings.cephalonVoiceIntensity)
+}
+
+/** Duration-based handle so the queue does not wait on an IPC round-trip between sentences. */
+function startRendererTimedPlayback(clip: SpeechPcm): PlayHandle {
+  const ms = clip.sampleRate > 0 ? (clip.pcm.length / clip.sampleRate) * 1000 : 0
+  let settled = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let resolveDone = (): void => undefined
+  const done = new Promise<void>((resolve) => {
+    resolveDone = resolve
+  })
+  const finish = (): void => {
+    if (settled) return
+    settled = true
+    if (timer !== undefined) clearTimeout(timer)
+    resolveDone()
+  }
+  timer = setTimeout(finish, Math.max(0, ms))
+  return {
+    done,
+    stop: () => {
+      sendOverlay('ordis:voice-stop')
+      finish()
+    }
+  }
+}
+
 const speechQueue = new SpeechQueue({
-  synth: (sentence) => enqueueSynthesize(sentence),
+  synth: async (sentence) => {
+    const clip = await enqueueSynthesize(sentence)
+    if (!clip) return null
+    if (!voiceEffectOn()) return clip
+    return {
+      sampleRate: clip.sampleRate,
+      pcm: applySlipGlitch(clip.pcm, clip.sampleRate, sentence, settings.cephalonVoiceIntensity)
+    }
+  },
   cancelSynth: cancelTtsQueue,
   play: (clip) => {
     if (!interactive) {
       console.error('Ordis playback missed: overlay is click-through')
       return { done: Promise.resolve(), stop: () => undefined }
     }
+    if (voiceEffectOn()) return startRendererTimedPlayback(clip)
     // startOsPlayback returns null when no afplay/paplay/aplay exists; the renderer then plays it.
     return startOsPlayback(clip.pcm, clip.sampleRate, app.getPath('userData'))
   },
   onPlay: ({ pcm, started }) => {
     if (!interactive) return
-    if (!started) console.error('Ordis playback missed: native player unavailable')
+    const rendererSpeakers = voiceEffectOn()
+    if (!started && !rendererSpeakers) console.error('Ordis playback missed: native player unavailable')
     else voiceIn.noteAudioStarted()
     const bytes = Buffer.from(pcm.pcm.buffer, pcm.pcm.byteOffset, pcm.pcm.byteLength)
-    sendOverlay('ordis:voice', { sampleRate: pcm.sampleRate, pcm: bytes, speakers: started })
+    // speakers:true means main already started afplay; the overlay must not double-play.
+    sendOverlay('ordis:voice', { sampleRate: pcm.sampleRate, pcm: bytes, speakers: started && !rendererSpeakers })
   },
   onSkip: (_text, reason) => {
     if (reason === 'synth-failed') console.error('Ordis playback missed: synthesizer returned empty')
@@ -760,6 +802,8 @@ function registerIpc(): void {
     if (typeof patch.captionsEnabled === 'boolean') next.captionsEnabled = patch.captionsEnabled
     if (typeof patch.chatterFrequency === 'number') next.chatterFrequency = patch.chatterFrequency
     if (typeof patch.voiceOutEnabled === 'boolean') next.voiceOutEnabled = patch.voiceOutEnabled
+    if (typeof patch.cephalonVoiceEnabled === 'boolean') next.cephalonVoiceEnabled = patch.cephalonVoiceEnabled
+    if (patch.cephalonVoiceIntensity !== undefined) next.cephalonVoiceIntensity = clampCephalonIntensity(patch.cephalonVoiceIntensity)
     if (typeof patch.agentToolsEnabled === 'boolean') next.agentToolsEnabled = patch.agentToolsEnabled
     // G6 release gate: stays false while VOICE_IN_RELEASED is false (src/shared/voice/policy.ts).
     next.voiceInEnabled = effectiveVoiceIn(typeof patch.voiceInEnabled === 'boolean' ? patch.voiceInEnabled : next.voiceInEnabled)
