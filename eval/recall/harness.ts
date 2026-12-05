@@ -11,12 +11,20 @@ export interface RecallItem {
   question: string
   expected_memory_ids: string[]
   answer_contains: string[]
+  /** Optional (v1). The correct reply is "I don't know"; `expected_memory_ids` must be empty. */
+  expect_abstain?: boolean
+  /** Optional (v1). Older, replaced memories; expected ids must rank above these when both surface. */
+  superseded_memory_ids?: string[]
+  /** Optional (v1). Case-insensitive substrings a correct answer must NOT contain (stale or lured values). */
+  answer_excludes?: string[]
 }
 
 export interface RetrievalRow {
   id: string
   method: string
   hit: boolean | null
+  /** v1. null unless the item has `superseded_memory_ids`; true when no stale id outranks an expected id. */
+  staleOk?: boolean | null
   topIds: string[]
 }
 
@@ -33,11 +41,17 @@ export function loadRecallSet(file: string): RecallItem[] {
       if (!Array.isArray(item.expected_memory_ids) || !Array.isArray(item.answer_contains)) {
         throw new Error(`line ${i + 1}: bad expectations`)
       }
+      for (const key of ['superseded_memory_ids', 'answer_excludes'] as const) {
+        if (item[key] !== undefined && !Array.isArray(item[key])) throw new Error(`line ${i + 1}: bad ${key}`)
+      }
+      if (item.expect_abstain !== undefined && typeof item.expect_abstain !== 'boolean') {
+        throw new Error(`line ${i + 1}: bad expect_abstain`)
+      }
       return item
     })
 }
 
-/** Retrieval-only score. `hit` is null for items with no expected memory (history / forgotten). */
+/** Retrieval-only score. `hit` is null for items with no expected memory (history / forgotten / abstain). */
 export async function runRetrievalEval(
   items: readonly RecallItem[],
   opts: { k?: number; embedder?: Embedder | null } = {}
@@ -47,7 +61,15 @@ export async function runRetrievalEval(
     const res = await retrieve(item.question, item.memories, opts)
     const topIds = res.items.map((r) => r.item.id)
     const hit = item.expected_memory_ids.length === 0 ? null : item.expected_memory_ids.every((id) => topIds.includes(id))
-    rows.push({ id: item.id, method: res.method, hit, topIds })
+    // Stale check: the worst-ranked expected id must come before every superseded id that surfaced.
+    let staleOk: boolean | null = null
+    if (item.superseded_memory_ids?.length) {
+      const exp = item.expected_memory_ids.map((id) => topIds.indexOf(id))
+      const lastExpected = exp.includes(-1) ? Infinity : Math.max(...exp)
+      const stale = item.superseded_memory_ids.map((id) => topIds.indexOf(id)).filter((p) => p >= 0)
+      staleOk = lastExpected !== Infinity && stale.every((p) => p > lastExpected)
+    }
+    rows.push({ id: item.id, method: res.method, hit, staleOk, topIds })
   }
   const scoredRows = rows.filter((r) => r.hit !== null)
   return { rows, scored: scoredRows.length, hits: scoredRows.filter((r) => r.hit).length }

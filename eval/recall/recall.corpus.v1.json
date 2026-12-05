@@ -1,0 +1,222 @@
+[
+{
+"id": "fact:ship",
+"text": "ship: the Tern Lantern, a refitted cargo skiff"
+},
+{
+"id": "fact:home_port",
+"text": "home_port: Port Alder"
+},
+{
+"id": "fact:work",
+"text": "work: night shifts at the relay depot"
+},
+{
+"id": "fact:commute",
+"text": "commute: the 9:40 pm ferry from Dock 7"
+},
+{
+"id": "fact:blood_type",
+"text": "blood_type: O negative"
+},
+{
+"id": "fact:birthday",
+"text": "birthday: 14 March"
+},
+{
+"id": "fact:shoe_size",
+"text": "shoe_size: 44"
+},
+{
+"id": "like:0",
+"text": "Operator likes green tea"
+},
+{
+"id": "like:1",
+"text": "Operator likes jazz piano in the evening"
+},
+{
+"id": "like:2",
+"text": "Operator likes window seats"
+},
+{
+"id": "like:3",
+"text": "Operator likes spicy noodles"
+},
+{
+"id": "like:4",
+"text": "Operator likes short, direct answers"
+},
+{
+"id": "dislike:0",
+"text": "Operator dislikes loud music while working"
+},
+{
+"id": "dislike:1",
+"text": "Operator dislikes cilantro"
+},
+{
+"id": "dislike:2",
+"text": "Operator dislikes early-morning calls"
+},
+{
+"id": "dislike:3",
+"text": "Operator dislikes notifications during sleep hours"
+},
+{
+"id": "dislike:4",
+"text": "Operator dislikes crowded trains"
+},
+{
+"id": "note:0",
+"text": "Hangar locker combination is 4-1-7-2"
+},
+{
+"id": "note:1",
+"text": "Spare keycard is taped under the galley table"
+},
+{
+"id": "note:2",
+"text": "Sister Mara lives in Velden and runs a bakery"
+},
+{
+"id": "note:3",
+"text": "Coworker Mara at the depot is allergic to shellfish"
+},
+{
+"id": "note:4",
+"text": "Dr. Okafor is my dentist; the clinic is on Wick Street"
+},
+{
+"id": "note:5",
+"text": "My nephew Alex is learning the cello"
+},
+{
+"id": "note:6",
+"text": "Alex Brandt is the depot supervisor and approves shift swaps"
+},
+{
+"id": "note:7",
+"text": "Atlas is the depot's inventory migration project, due in spring"
+},
+{
+"id": "note:8",
+"text": "Atlas is my grey cat"
+},
+{
+"id": "note:9",
+"text": "Tomas is my landlord; rent is due on the 1st"
+},
+{
+"id": "note:10",
+"text": "Tomas Reyes is my climbing partner; we climb on Saturdays"
+},
+{
+"id": "note:11",
+"text": "Dock 7 Cafe sells the best cardamom buns"
+},
+{
+"id": "note:12",
+"text": "Passport expires in October 2029"
+},
+{
+"id": "note:13",
+"text": "Wi-Fi password for the galley is saltmarsh-88"
+},
+{
+"id": "note:14",
+"text": "Vet appointment for Atlas the cat is on 12 January"
+},
+{
+"id": "note:15",
+"text": "Atlas migration kickoff meeting is on 20 January"
+},
+{
+"id": "note:20",
+"text": "Dentist appointment is on Tuesday at 3 pm"
+},
+{
+"id": "note:21",
+"text": "Dentist appointment moved to Thursday at 11 am"
+},
+{
+"id": "note:22",
+"text": "My monthly fuel budget is 300 credits"
+},
+{
+"id": "note:23",
+"text": "Raised my monthly fuel budget to 450 credits"
+},
+{
+"id": "note:24",
+"text": "The depot relay password this week is cobalt-fern"
+},
+{
+"id": "note:25",
+"text": "New relay password is quartz-moth"
+},
+{
+"id": "note:26",
+"text": "Planning to fly to Velden on 3 March"
+},
+{
+"id": "note:27",
+"text": "Changed the Velden trip: now leaving 10 March"
+},
+{
+"id": "note:28",
+"text": "Training for a 10 km run, target pace 6:00 per km"
+},
+{
+"id": "note:29",
+"text": "Hit the 10 km goal; new goal is a half marathon in June"
+},
+{
+"id": "note:30",
+"text": "My gym locker is number 48"
+},
+{
+"id": "note:31",
+"text": "Gym moved me to locker 112"
+},
+{
+"id": "note:40",
+"text": "Sister Mara's bakery opens at 7 am"
+},
+{
+"id": "note:41",
+"text": "Dock 7 Cafe opens at 8 am"
+},
+{
+"id": "note:42",
+"text": "The depot cafeteria opens at 6 pm"
+},
+{
+"id": "note:43",
+"text": "The spare hangar key is in the red toolbox"
+},
+{
+"id": "note:44",
+"text": "Depot social fund dues are collected on the 15th"
+},
+{
+"id": "note:45",
+"text": "Insurance premium is due on the 20th"
+},
+{
+"id": "note:46",
+"text": "Sister Mara plays the violin"
+},
+{
+"id": "note:47",
+"text": "The depot is on Harbor Street"
+},
+{
+"id": "note:48",
+"text": "Vet clinic for Atlas is on Pell Street"
+},
+{
+"id": "note:49",
+"text": "Depot guest Wi-Fi password is relayguest-2"
+}
+]
