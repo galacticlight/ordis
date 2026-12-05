@@ -85,3 +85,8 @@ Criteria and weights were set before scoring.
 Sensitivity check: with capability doubled to 40 (RAM and latency at 15 each), Qwen3.5-4B still leads (4.20 vs Qwen3.5-9B 4.00). All five are available for llama.cpp (GGUF), MLX (mlx-community 4-bit) and Ollama, so backend availability did not separate them and was left out.
 
 Conclusion: default `m1-16gb` to Qwen3.5-4B. Alternate to try by config: gemma-4-E4B-it (`ORDIS_LOCAL_MODEL`). Re-score once M1 first-token p50 numbers exist.
+
+## First-token benchmark (run on the Mac Mini)
+`npm run bench:first-token -- --backend ollama --models qwen3.5:4b,gemma4:e4b --runs 20 --out bench-m1.json`
+
+Per model: 1 warmup run (model load) excluded, then 20 timed runs from request send to the first non-empty `delta.content`. Reports p50, p90 and p95 (nearest rank), plus failures, host platform, CPU and RAM. Off Apple silicon the output is labeled ILLUSTRATIVE and is not a finding. The script refuses non-loopback URLs. No M1 numbers exist yet.
