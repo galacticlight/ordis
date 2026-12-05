@@ -6,6 +6,7 @@ import type { ConfirmPrompt } from '../../shared/agent/confirmBroker'
 import { confirmCaption, confirmKeyDecision } from '../../shared/agent/confirmUi'
 import { createPushToTalk } from './pushToTalk'
 import { pcm16leToFloat32, sampleRms } from './avatar/voiceEnvelope'
+import { CaptionFollow } from './captionFollow'
 
 function must<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id)
@@ -17,6 +18,7 @@ function must<T extends HTMLElement>(id: string): T {
 
 const canvas = must<HTMLCanvasElement>('avatar')
 const caption = must<HTMLDivElement>('caption')
+const captionFollow = new CaptionFollow()
 const form = must<HTMLFormElement>('chat')
 const promptInput = must<HTMLInputElement>('prompt')
 const hit = must<HTMLDivElement>('hit')
@@ -119,14 +121,21 @@ function setInteractiveUi(next: boolean): void {
   }
 }
 
+function writeCaption(text: string): void {
+  const previous = caption.textContent ?? ''
+  caption.hidden = false
+  caption.textContent = text
+  captionFollow.afterText(caption, previous, text)
+}
+
 function setCaption(text: string): void {
   if (!captionsEnabled || text.trim().length === 0) {
     caption.hidden = true
     caption.textContent = ''
+    captionFollow.reset()
     return
   }
-  caption.hidden = false
-  caption.textContent = text
+  writeCaption(text)
 }
 
 function applyHarborCue(settings: PublicSettings): void {
@@ -182,6 +191,7 @@ resize()
 hit.addEventListener('mouseenter', () => wake(true))
 hit.addEventListener('click', () => wake(false))
 hit.addEventListener('mousemove', () => wake(true))
+caption.addEventListener('scroll', () => captionFollow.onScroll(caption), { passive: true })
 caption.addEventListener('mouseenter', () => wake(true))
 caption.addEventListener('click', () => wake(false))
 window.addEventListener('mousemove', (event) => {
@@ -230,8 +240,7 @@ window.ordis.onConfirm((prompt) => {
   }
   pendingConfirm = { prompt, shownAt: Date.now() }
   // Shown even when captions are off: an unseen prompt would only time out into a denial.
-  caption.hidden = false
-  caption.textContent = confirmCaption(prompt.summary)
+  writeCaption(confirmCaption(prompt.summary))
 })
 
 form.addEventListener('submit', (event) => {
@@ -293,7 +302,10 @@ window.ordis.onHeard((text) => {
 })
 window.ordis.onCaptions((enabled) => {
   captionsEnabled = enabled
-  if (!enabled) caption.hidden = true
+  if (!enabled) {
+    caption.hidden = true
+    captionFollow.reset()
+  }
 })
 window.ordis.onSettings((settings) => {
   applyHarborCue(settings)

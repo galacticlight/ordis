@@ -72,8 +72,12 @@ body.interactive .hit {
   line-height: 22px;
   letter-spacing: 0.02em;
   color: var(--ivory);
-  max-height: 3.6em;
-  overflow: hidden;
+  /* 6 lines at 22px, then scroll. The previous 2.45-line cap clipped the HTTP 401 prefix. */
+  max-height: 132px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--gold) transparent;
   pointer-events: auto;
   -webkit-app-region: no-drag;
 }
