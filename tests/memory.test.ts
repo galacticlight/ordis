@@ -122,10 +122,16 @@ describe('durable Operator memory across relaunch', () => {
     const main = readFileSync(join(process.cwd(), 'src/main/index.ts'), 'utf8')
     const store = readFileSync(join(process.cwd(), 'src/main/store.ts'), 'utf8')
     expect(store).toContain('serializeMemoryJson')
-    expect(store).toContain('parseMemoryJson')
+    // Schema v2: parsing moved into the migration loader that store.ts calls.
+    const migration = readFileSync(join(process.cwd(), 'src/main/memoryMigration.ts'), 'utf8')
+    expect(migration).toContain('parseMemoryJson(raw)')
+    expect(store).toContain('loadMemoryGuarded(')
+    expect(migration).toContain('loadAndMigrateMemory(')
     expect(store).toContain('memory.json')
     expect(main).toMatch(/memory = habitat\.memory\s*\n\s*saveMemory\(memory\)/)
-    expect(main).toMatch(/memory = ingestOperatorUtterance\(memory, trimmed\)\s*\n\s*saveMemory\(memory\)/)
+    // G9 phase 2: implicit statements on the live path become pending proposals (saved only on confirm).
+    expect(main).toMatch(/proposalsFromUtterance\(memory, trimmed, Date\.now\(\), newProposalId\)/)
+    expect(main).toMatch(/memory = proposalTurn\.memory\s*\n\s*saveMemory\(memory\)/)
     expect(main).toContain('memory = loadMemory()')
     expect(main).not.toMatch(/localStorage/)
   })

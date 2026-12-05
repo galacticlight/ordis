@@ -1,4 +1,4 @@
-import { DEFAULT_MEMORY, type OperatorMemory } from '../types'
+import { DEFAULT_MEMORY, type MemoryItemMeta, type OperatorMemory } from '../types'
 
 const REMEMBER_PATTERNS: { test: RegExp; apply: (memory: OperatorMemory, match: RegExpExecArray) => void }[] =
   [
@@ -51,8 +51,61 @@ export function createMemory(partial?: Partial<OperatorMemory>): OperatorMemory 
     facts: { ...DEFAULT_MEMORY.facts, ...(partial?.facts ?? {}) },
     operatorName: partial?.operatorName ?? DEFAULT_MEMORY.operatorName,
     addressAs: partial?.addressAs ?? DEFAULT_MEMORY.addressAs,
-    updatedAt: partial?.updatedAt ?? Date.now()
+    updatedAt: partial?.updatedAt ?? Date.now(),
+    // A brand-new memory is v2 from the start; a partial without itemMeta (e.g. parsed v1) stays legacy.
+    ...(partial === undefined ? { itemMeta: {} } : partial.itemMeta ? { itemMeta: { ...partial.itemMeta } } : {})
   }
+}
+
+export const MEMORY_SCHEMA_VERSION = 2
+
+export type MemoryItemKind = 'like' | 'dislike' | 'note' | 'fact'
+
+export function memoryItemKey(kind: MemoryItemKind, text: string, factKey?: string): string {
+  return kind === 'fact' ? `fact:${factKey ?? ''}=${text}` : `${kind}:${text}`
+}
+
+/** Every item currently in memory with its v2 key, in append order per kind. */
+export function memoryItemKeys(memory: OperatorMemory): { kind: MemoryItemKind; key: string; index: number }[] {
+  const out: { kind: MemoryItemKind; key: string; index: number }[] = []
+  memory.likes.forEach((v, i) => out.push({ kind: 'like', key: memoryItemKey('like', v), index: i }))
+  memory.dislikes.forEach((v, i) => out.push({ kind: 'dislike', key: memoryItemKey('dislike', v), index: i }))
+  memory.notes.forEach((v, i) => out.push({ kind: 'note', key: memoryItemKey('note', v), index: i }))
+  Object.entries(memory.facts).forEach(([k, v], i) => out.push({ kind: 'fact', key: memoryItemKey('fact', v, k), index: i }))
+  return out
+}
+
+/**
+ * Give every item a createdAt and drop metadata for items that no longer exist. Items without metadata
+ * are stamped with `at` (default: memory.updatedAt, which every mutating helper sets to the save time).
+ */
+export function stampMemory(memory: OperatorMemory, at = memory.updatedAt || Date.now()): OperatorMemory {
+  // Legacy (v1-shaped) object: keep its append order instead of giving every item the same time.
+  if (!memory.itemMeta) return upgradeMemoryV1(memory, at)
+  const prev = memory.itemMeta ?? {}
+  const itemMeta: Record<string, MemoryItemMeta> = {}
+  for (const { key } of memoryItemKeys(memory)) itemMeta[key] = prev[key] ?? { createdAt: at }
+  return { ...createMemory(memory), itemMeta }
+}
+
+/**
+ * v1 -> v2, purely additive: lists, facts and names are untouched; only itemMeta is added. v1 has no
+ * per-item time, so createdAt is estimated from append order (base - (n - 1 - i) ms per list) to keep
+ * exactly the recency order retrieval used before; every estimate is marked `migrated`.
+ */
+export function upgradeMemoryV1(memory: OperatorMemory, now = Date.now()): OperatorMemory {
+  const base = memory.updatedAt > 0 ? memory.updatedAt : now
+  const lengths: Record<MemoryItemKind, number> = {
+    like: memory.likes.length,
+    dislike: memory.dislikes.length,
+    note: memory.notes.length,
+    fact: Object.keys(memory.facts).length
+  }
+  const itemMeta: Record<string, MemoryItemMeta> = {}
+  for (const { kind, key, index } of memoryItemKeys(memory)) {
+    itemMeta[key] = { createdAt: base - (lengths[kind] - 1 - index), migrated: true }
+  }
+  return { ...createMemory(memory), itemMeta }
 }
 
 export function rememberFact(memory: OperatorMemory, key: string, value: string): OperatorMemory {
@@ -246,9 +299,31 @@ export function recallSpeech(memory: OperatorMemory, dump = false): string {
   return recallReply(memory)
 }
 
-/** Serialize Operator memory for user-data memory.json (survives relaunch). */
+/**
+ * Serialize Operator memory for user-data memory.json (survives relaunch). Writes schema v2: the v1
+ * fields unchanged plus `schemaVersion` and `itemMeta`, so a v1 reader still loads it (and drops the
+ * extras).
+ */
 export function serializeMemoryJson(memory: OperatorMemory): string {
-  return JSON.stringify(memory, null, 2)
+  const stamped = stampMemory(memory)
+  return JSON.stringify({ ...stamped, schemaVersion: MEMORY_SCHEMA_VERSION }, null, 2)
+}
+
+/** Schema version of a raw memory.json (1 when absent). Throws on invalid JSON. */
+export function memorySchemaVersion(raw: string): number {
+  const disk = JSON.parse(raw) as { schemaVersion?: unknown }
+  return typeof disk.schemaVersion === 'number' ? disk.schemaVersion : 1
+}
+
+function parseItemMeta(raw: unknown): Record<string, MemoryItemMeta> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const out: Record<string, MemoryItemMeta> = {}
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const rec = v as { createdAt?: unknown; migrated?: unknown } | null
+    if (!rec || typeof rec.createdAt !== 'number' || !Number.isFinite(rec.createdAt)) continue
+    out[k] = rec.migrated === true ? { createdAt: rec.createdAt, migrated: true } : { createdAt: rec.createdAt }
+  }
+  return out
 }
 
 /** Parse memory.json from disk into a fresh OperatorMemory (simulated relaunch). */
@@ -264,6 +339,7 @@ export function parseMemoryJson(raw: string): OperatorMemory {
         : {},
     operatorName: typeof disk.operatorName === 'string' ? disk.operatorName : undefined,
     addressAs: typeof disk.addressAs === 'string' ? disk.addressAs : undefined,
-    updatedAt: typeof disk.updatedAt === 'number' ? disk.updatedAt : 0
+    updatedAt: typeof disk.updatedAt === 'number' ? disk.updatedAt : 0,
+    itemMeta: parseItemMeta((disk as { itemMeta?: unknown }).itemMeta)
   })
 }

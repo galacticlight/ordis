@@ -58,6 +58,8 @@ export interface HabitatTurn {
   reply: string
   /** When set, main persists voiceOutEnabled (mute never clears apiKey or memory). */
   voiceOutEnabled?: boolean
+  /** When true, main clears in-memory chat history and history.json (memory.json untouched). */
+  clearHistory?: boolean
 }
 
 export type TaskClockIo = {
@@ -882,6 +884,18 @@ export function isUnmuteQuery(text: string): boolean {
   return /\b(unmute(?: yourself)?|speak again|you can (?:talk|speak)|voice on)\b/i.test(text)
 }
 
+/** "Clear our conversation", "wipe chat history", "forget this conversation". Negated phrasing is ignored. */
+export function isClearHistoryQuery(text: string): boolean {
+  if (/\b(?:don'?t|do not|never)\b/i.test(text)) return false
+  return (
+    /\b(?:clear|wipe|erase|delete|forget)\s+(?:(?:our|the|my|this|all)\s+)*(?:conversation|chat)(?:\s+history)?\b/i.test(text) ||
+    /\b(?:clear|wipe|erase|delete)\s+(?:(?:the|our|my|all)\s+)*history\b/i.test(text)
+  )
+}
+
+export const CLEAR_HISTORY_REPLY =
+  'Conversation log purged, Operator. Ordis keeps your saved notes; the chatter is gone.'
+
 export function handleHabitatTurn(input: HabitatTurnInput): HabitatTurn {
   const text = input.text.trim()
   const memory = input.memory
@@ -890,6 +904,10 @@ export function handleHabitatTurn(input: HabitatTurnInput): HabitatTurn {
   const makeId = input.id ?? (() => `task-${now}-${Math.random().toString(16).slice(2, 10)}`)
   const voiceOutEnabled = input.voiceOutEnabled !== false
   const hasApiKey = input.hasApiKey === true
+
+  if (isClearHistoryQuery(text)) {
+    return { handled: true, memory, tasks, reply: CLEAR_HISTORY_REPLY, clearHistory: true }
+  }
 
   if (isHelpQuery(text)) {
     return {

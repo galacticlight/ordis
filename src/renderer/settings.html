@@ -78,8 +78,15 @@
         <button type="button" id="save">Save precepts</button>
         <button type="button" id="test" class="ghost">Test link</button>
         <button type="button" id="clearKey" class="ghost" hidden>Unlink Harbor</button>
+        <button type="button" id="clearHistory" class="ghost">Clear conversation history</button>
       </div>
+      <p class="hint">Clears the saved chat log on this Mac. Operator notes stay. You can also say “clear our conversation”.</p>
       <p id="note" class="hint"></p>
+      <h2>Proposed memories</h2>
+      <p class="hint">Ordis only saves these to Operator memory when you press Log (or say “log it”).</p>
+      <p id="memory-status" class="hint" hidden></p>
+      <ul id="proposals" class="proposals"></ul>
+      <p id="proposals-empty" class="hint">Nothing waiting.</p>
     </main>
     <script type="module" src="./src/settings.ts"></script>
   </body>
