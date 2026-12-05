@@ -21,19 +21,35 @@ export interface MicPermissionQuery {
   fromOverlay: boolean
   voiceInEnabled: boolean
   pttActive: boolean
+  /** G6 phase 2: the wake-word listener is effective (released, voice-in on, wake word on). */
+  wakeListening?: boolean
   released?: boolean
 }
 
 /**
  * Electron permission gate for the overlay session. Audio-only media, overlay only,
- * only while a push-to-talk hold is active, and only when voice-in is released and on.
+ * only while a push-to-talk hold is active or the wake-word listener is effective,
+ * and only when voice-in is released and on.
  * Everything else stays denied (unchanged default: deny all).
  */
 export function micPermissionAllowed(q: MicPermissionQuery): boolean {
   const released = q.released ?? VOICE_IN_RELEASED
-  if (!released || !q.voiceInEnabled || !q.fromOverlay || !q.pttActive) return false
+  if (!released || !q.voiceInEnabled || !q.fromOverlay) return false
+  if (!q.pttActive && q.wakeListening !== true) return false
   if (q.permission !== 'media') return false
   const types = q.mediaTypes ?? []
   if (types.length === 0) return false
   return types.every((t) => t === 'audio')
+}
+
+/**
+ * G6 phase 2: continuous wake-word listening. Separate setting, default off, and forced off unless
+ * voice-in itself is released and on. Same release gate: no wake listening while VOICE_IN_RELEASED is false.
+ */
+export function effectiveWakeWord(
+  requested: unknown,
+  voiceInRequested: unknown,
+  released: boolean = VOICE_IN_RELEASED
+): boolean {
+  return effectiveVoiceIn(voiceInRequested, released) && requested === true
 }
