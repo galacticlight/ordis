@@ -287,3 +287,38 @@ decision hinges on how much paraphrase recall is worth against download size.
 - Recommendation (to Dev CEO; a decision, not made here): **keep A (off) for this PR.** Revisit B once
   (1) the M1 checklist (section 12) passes, (2) held-out numbers confirm the gain, and (3) the packaged app size
   is known. Prefer C over B only if q8 is stable and matches fp32 recall on the M1. Do not pursue D.
+
+## 12. M1 validation checklist (Mac Mini batch)
+
+Record for each step: date, macOS version, RAM (Apple menu > About This Mac), commit, pass/fail, numbers.
+Nothing below has been run on the Mac yet.
+
+**A. q8 stability (decides option C)**
+- [ ] Copy the model files (`Xenova/all-MiniLM-L6-v2` @ 751bff3: config, tokenizer, `onnx/model.onnx`,
+      `onnx/model_quantized.onnx`) to a local folder. Network may be used for this copy only.
+- [ ] Same-text repeat test for q8 and fp32: embed the 55 recall.v1 corpus texts plus 50 questions twice in one
+      process and once in a second process; count vectors that differ and the minimum cosine. Pass = 0 differ.
+      (Box result: q8 64/105 differed, min cosine -0.10; fp32 0/105.)
+- [ ] If q8 passes: `npx vite-node eval/recall/compare.ts --embed <root>` with `EMBED_DTYPE` set to q8, run
+      twice, outputs identical; compare against fp32 on recall.v1 (tuning) and held-out.
+
+**B. Timings (`Date.now()` or `performance.now()`)**
+- [ ] Embedder load time (first `createLocalEmbedder`), fp32 and q8.
+- [ ] Cache build for 55 items; cached query ms/query over 50 queries; uncached ms/query.
+- [ ] Peak RSS of the main process with the embedder loaded vs without (Activity Monitor or `ps -o rss`).
+- [ ] `npm test` and `npm run build` on the Mac (Node version recorded).
+
+**C. Relaunch and migration (packaged app, `npm run package:darwin-arm64`)**
+- [ ] With a v1 memory.json from main @ b2bd97b in user-data: launch, then check `memory.v1.bak.json` exists
+      (0600, identical bytes) and memory.json has `schemaVersion: 2`; relaunch, both files unchanged.
+- [ ] Chat 3 turns, quit, relaunch, ask about turn 1: the reply uses it (history.json restored).
+- [ ] Network off (Wi-Fi off): memory, recall, proposals and clear-history all work with no Harbor key.
+
+**D. Settings and proposals UI**
+- [ ] Settings > "Clear conversation history": confirm dialog appears; Cancel keeps history.json; OK empties it
+      (and the next relaunch has no prior context); memory.json unchanged.
+- [ ] Say "clear our conversation": same effect, in-character reply.
+- [ ] Say "I like jazz records": Ordis asks to log it; Settings > Proposed memories lists it; **Log** adds it
+      to memory.json; repeat with **Discard** and with chat "log it" / "discard"; proposals.json survives a relaunch.
+- [ ] "remember that I like tea" saves directly with no proposal (accepted decision).
+- [ ] Layout: the proposals list and buttons fit the Settings sheet without overflow (screenshot).
