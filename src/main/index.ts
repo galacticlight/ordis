@@ -357,7 +357,6 @@ function voiceEffectOn(): boolean {
 function startRendererTimedPlayback(clip: SpeechPcm): PlayHandle {
   const ms = clip.sampleRate > 0 ? (clip.pcm.length / clip.sampleRate) * 1000 : 0
   let settled = false
-  let timer: ReturnType<typeof setTimeout> | undefined
   let resolveDone = (): void => undefined
   const done = new Promise<void>((resolve) => {
     resolveDone = resolve
@@ -365,10 +364,10 @@ function startRendererTimedPlayback(clip: SpeechPcm): PlayHandle {
   const finish = (): void => {
     if (settled) return
     settled = true
-    if (timer !== undefined) clearTimeout(timer)
+    clearTimeout(timer)
     resolveDone()
   }
-  timer = setTimeout(finish, Math.max(0, ms))
+  const timer = setTimeout(finish, Math.max(0, ms))
   return {
     done,
     stop: () => {
