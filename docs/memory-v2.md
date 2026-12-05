@@ -322,3 +322,40 @@ Nothing below has been run on the Mac yet.
       to memory.json; repeat with **Discard** and with chat "log it" / "discard"; proposals.json survives a relaunch.
 - [ ] "remember that I like tea" saves directly with no proposal (accepted decision).
 - [ ] Layout: the proposals list and buttons fit the Settings sheet without overflow (screenshot).
+
+## 11. Held-out evaluation (evaluation only; nothing tuned on it)
+
+- Set: `eval/recall/recall.heldout.v1.jsonl` (54 items, 42 scored, 12 abstain) over
+  `recall.corpus.heldout.v1.json` (78 memories), from the Assistant Evaluation Lead, branch
+  `eval/recall-heldout-v1` (items frozen at `38a8d94`; branch head `fcf5231`), merged at `e901cd6`.
+- Settings frozen before the run: last code change to `src/` was `1d3dc34`; recency (shared >= 2 rare tokens,
+  df <= max(3, 10%), ratio 0.75) and floor (z 2.65, >= 20 items) were chosen on recall.v1 only.
+- Command: `npx vite-node eval/recall/compare.ts --set heldout --embed /workspace/ordis-memv2-models` at
+  `e901cd6`, box (Linux x86_64, Node 24.22.1). The first invocation was cut off by the tool after the k=3
+  table; it was re-run unchanged, and the k=3 table matched the cut-off output exactly (`diff`). Totals match the
+  Evaluation Lead's reported numbers (BM25 28/32, +recency 27/31, embed+recency 35/39, abstain 0/12).
+
+| category | bm25 k3/k5 | bm25+recency k3/k5 | embed+recency k3/k5 | embed+recency+floor k3/k5 |
+|---|---|---|---|---|
+| fact | 5/5, 5/5 | 5/5, 5/5 | 4/5, 4/5 | 4/5, 4/5 |
+| paraphrase | 0/6, 0/6 | 0/6, 0/6 | 5/6, 5/6 | 4/6, 4/6 |
+| temporal hit (stale ok) | 8/10 (1), 9/10 (1) | 8/10 (5), 9/10 (5) | 8/10 (8), 9/10 (8) | 8/10 (8), 9/10 (8) |
+| multi | 0/5, 3/5 | 0/5, 2/5 | 2/5, 5/5 | 2/5, 5/5 |
+| distractor | 5/5, 5/5 | 5/5, 5/5 | 5/5, 5/5 | 5/5, 5/5 |
+| abstain (empty) | 1/12 | 1/12 | 0/12 | 1/12 |
+| preference | 4/5, 4/5 | 3/5, 4/5 | 5/5, 5/5 | 5/5, 5/5 |
+| disambiguation | 6/6, 6/6 | 6/6, 6/6 | 6/6, 6/6 | 6/6, 6/6 |
+| **all scored** | **28/42, 32/42** | **27/42, 31/42** | **35/42, 39/42** | **34/42, 38/42** |
+
+(The plain `embed` column, without recency: 35/42 and 39/42, stale 2/10.)
+
+Findings (held-out):
+- The embedder's gain holds: +7 hits at both k over BM25 (paraphrase 0/6 -> 5/6, multi at k=5 3/5 -> 5/5).
+- Recency holds for staleness (BM25 1/10 -> 5/10; embed 2/10 -> 8/10) but costs one BM25 hit at each k
+  (preference at k=3, multi at k=5), the same same-subject-different-attribute failure seen on v1 (r-020).
+  With the embedder it costs nothing.
+- **The abstain floor did not generalise:** abstain 0/12 -> 1/12 and one paraphrase hit lost (39 -> 38 at
+  k=5). The 0.07 z margin on v1 was too thin. It stays tied to the embedder (off at runtime); recommend not
+  relying on it, and solving abstain end-to-end instead.
+- Trade study (section 10) update: held-out confirms the recall gap behind B's recall rating. The
+  recommendation is unchanged (A for this PR; revisit B after the M1 checklist and an app-size number).
