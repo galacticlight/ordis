@@ -10,6 +10,7 @@ import {
   type OperatorMemory,
   type PublicSettings
 } from '../shared/types'
+import { localSettingsFromEnv, normalizeLocalSettings } from '../shared/llm/localEndpoint'
 import { createMemory, parseMemoryJson, serializeMemoryJson } from '../shared/memory/operatorMemory'
 import { normalizeTasks, type HabitatTask } from '../shared/habitat/tasks'
 import { effectiveVoiceIn, VOICE_IN_RELEASED } from '../shared/voice/policy'
@@ -56,7 +57,8 @@ export function loadSettings(): AppSettings {
     ...DEFAULT_SETTINGS,
     apiBaseUrl: process.env.ORDIS_API_BASE_URL?.trim() || DEFAULT_SETTINGS.apiBaseUrl,
     model: process.env.ORDIS_MODEL?.trim() || DEFAULT_SETTINGS.model,
-    apiKey: (process.env.ORDIS_API_KEY ?? '').trim()
+    apiKey: (process.env.ORDIS_API_KEY ?? '').trim(),
+    ...localSettingsFromEnv(process.env, DEFAULT_SETTINGS)
   }
   try {
     if (existsSync(settingsFile())) {
@@ -67,7 +69,7 @@ export function loadSettings(): AppSettings {
       for (const [k, v] of Object.entries(disk)) {
         if (allowed.has(k)) patch[k] = v
       }
-      Object.assign(base, patch)
+      Object.assign(base, patch, normalizeLocalSettings(patch, base))
     }
     if (existsSync(secretsFile())) {
       const raw = JSON.parse(readFileSync(secretsFile(), 'utf8')) as Record<string, unknown>
@@ -114,6 +116,11 @@ export function toPublicSettings(settings: AppSettings): PublicSettings {
     apiBaseUrl: settings.apiBaseUrl,
     model: settings.model,
     temperature: settings.temperature,
+    localEnabled: settings.localEnabled,
+    localBackend: settings.localBackend,
+    localProfile: settings.localProfile,
+    localBaseUrl: settings.localBaseUrl,
+    localModel: settings.localModel,
     alwaysOnTop: settings.alwaysOnTop,
     clickThroughIdle: settings.clickThroughIdle,
     captionsEnabled: settings.captionsEnabled,

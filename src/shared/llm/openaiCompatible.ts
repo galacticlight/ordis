@@ -1,3 +1,4 @@
+import { NO_REDIRECT } from './fetchGuard'
 export interface ChatTurn {
   role: 'system' | 'user' | 'assistant'
   content: string
@@ -12,6 +13,8 @@ export interface StreamChatOptions {
   temperature?: number
   reasoningEffort?: ReasoningEffort
   messages: ChatTurn[]
+  /** Backend-specific fields (e.g. local thinking switches). Never overrides model/stream/messages. */
+  extraBody?: Record<string, unknown>
   fetchImpl?: typeof fetch
   signal?: AbortSignal
 }
@@ -42,6 +45,7 @@ export function chatCompletionsUrl(apiBaseUrl: string): string {
  */
 export function chatCompletionsBody(options: StreamChatOptions): Record<string, unknown> {
   const body: Record<string, unknown> = {
+    ...(options.extraBody ?? {}),
     model: options.model,
     stream: true,
     messages: options.messages
@@ -55,6 +59,18 @@ export function chatCompletionsBody(options: StreamChatOptions): Record<string, 
     body.reasoning_effort = options.reasoningEffort
   }
   return body
+}
+
+/**
+ * Shared request headers for every OpenAI-compatible call (chat, /models, health).
+ * A missing or whitespace-only key omits Authorization entirely, so the request
+ * never sends `Bearer ` (needed by keyless llama.cpp / MLX-LM / Ollama, and by
+ * streamChatEvents on the tools branch).
+ */
+export function chatHeaders(apiKey: string): Record<string, string> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  if (apiKey.trim()) headers.Authorization = `Bearer ${apiKey}`
+  return headers
 }
 
 /**
@@ -72,12 +88,10 @@ export async function* streamChatCompletion(
   const endpoint = chatCompletionsUrl(options.apiBaseUrl)
   const response = await fetchImpl(endpoint, {
     method: 'POST',
-    headers: {
-      Authorization: `Bearer ${options.apiKey}`,
-      'Content-Type': 'application/json'
-    },
+    headers: chatHeaders(options.apiKey),
     body: JSON.stringify(chatCompletionsBody(options)),
-    signal: options.signal
+    signal: options.signal,
+    ...NO_REDIRECT
   })
 
   if (!response.ok) {
