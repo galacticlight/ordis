@@ -1,4 +1,7 @@
-/** Build the overlay or settings URL, including the optional mercury spike query. */
+/**
+ * Build the overlay or settings URL. The raymarched mercury is the default render path;
+ * ORDIS_MERCURY=mesh or --mercury=mesh forces the mesh sphere, and raymarch is still accepted.
+ */
 
 export function resolveMercuryFlag(
   env: string | undefined = process.env.ORDIS_MERCURY,
@@ -24,8 +27,8 @@ export function overlayPageUrl(
 ): string {
   const origin = devOrigin?.replace(/\/$/, '') || ''
   const url = origin ? (page === 'index' ? origin : `${origin}/${page}.html`) : fileUrl
-  if (page !== 'index' || mercury !== 'raymarch') return url
+  if (page !== 'index' || (mercury !== 'raymarch' && mercury !== 'mesh')) return url
   const parsed = new URL(url)
-  parsed.searchParams.set('mercury', 'raymarch')
+  parsed.searchParams.set('mercury', mercury)
   return parsed.toString()
 }

@@ -26,17 +26,21 @@ mesh.resize(420, 520)
 ray.resize(420, 520)
 
 const mode = new URLSearchParams(window.location.search).get('mode') === 'speak' ? 'speaking' : 'idle'
-mesh.setStatus(mode)
-ray.setStatus(mode)
+// Speak mode mirrors production after the fix: main has already sent status 'idle' while the
+// queued Kokoro audio plays, so only the playback-timed voice envelope drives the core.
+mesh.setStatus('idle')
+ray.setStatus('idle')
 if (mode === 'speaking') {
-  mesh.setVoiceAmp(0.28)
-  ray.setVoiceAmp(0.28)
-  const pulse = (): void => {
-    mesh.setVoiceAmp(0.18 + 0.12 * Math.abs(Math.sin(performance.now() / 280)))
-    ray.setVoiceAmp(0.18 + 0.12 * Math.abs(Math.sin(performance.now() / 280)))
-    requestAnimationFrame(pulse)
+  const rate = 24_000
+  const seconds = 30
+  const voice = new Float32Array(rate * seconds)
+  for (let i = 0; i < voice.length; i += 1) {
+    const t = i / rate
+    const syllable = Math.max(0, Math.sin(t * Math.PI * 2 * 3.1)) * (0.6 + 0.4 * Math.sin(t * 1.7))
+    voice[i] = Math.sin(t * Math.PI * 2 * 170) * 0.28 * syllable
   }
-  pulse()
+  mesh.pushVoice(voice, rate)
+  ray.pushVoice(voice, rate)
 }
 
 const warmup = 8
@@ -61,6 +65,8 @@ async function run(): Promise<void> {
   const report = {
     mode,
     frames,
+    renderPath: ray.getRenderPath(),
+    drive: ray.getSpeechDrive(),
     userAgent: navigator.userAgent,
     webglVendor: dbg ? gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR),
     webglRenderer: dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER),

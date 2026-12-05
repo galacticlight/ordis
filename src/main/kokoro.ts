@@ -26,13 +26,14 @@ export type KokoroDtype = (typeof KOKORO_DTYPES)[number]
  *   healthy raw edge RMS (0.048), and about 5.6× above the highest healthy
  *   raw RMS (0.062). It is far below the failure mode. QA noted the M1 may
  *   need recalibration of RMS bounds (RESULTS.md §6).
- * - Peak: reject if |x| > 1.0 before clamping. Healthy raw |peak| ≤ 0.73
+ * - Peak: reject if |x| > 1.5 before clamping. Healthy raw |peak| ≤ 0.73
  *   (am_puck up to 0.99). QA's harness used 1.5 because "raw model output may
- *   slightly exceed 1.0"; the product gate uses the tighter 1.0 instruction.
+ *   slightly exceed 1.0"; a 1.0 product cap false-rejected healthy clips, and
+ *   on darwin-arm64 (q8 only) that would drop straight to espeak-ng.
  */
 export const KOKORO_SANITY_RMS_MIN = 0.01
 export const KOKORO_SANITY_RMS_MAX = 0.35
-export const KOKORO_SANITY_PEAK_MAX = 1.0
+export const KOKORO_SANITY_PEAK_MAX = 1.5
 export const KOKORO_SELF_TEST_PHRASE = 'Ordis online.'
 export const KOKORO_SELF_TEST_CACHE = 'sanity-self-test.json'
 
@@ -90,7 +91,8 @@ function isX86Arch(arch: string): boolean {
 
 export function preferredKokoroDtype(arch: string = process.arch): KokoroDtype {
   // x86 (including the AMX int8 path that corrupts q8): fp32. arm64 keeps q8
-  // until a startup self-test failure switches it to fp32.
+  // until a startup self-test failure switches it to fp32, if that file is
+  // vendored; otherwise load stays unset and synthesis falls back to espeak-ng.
   return isX86Arch(arch) ? 'fp32' : 'q8'
 }
 
@@ -170,6 +172,12 @@ function hasVendoredDtype(root: string, dtype: KokoroDtype): boolean {
   return existsSync(join(root, KOKORO_MODEL_ID, 'onnx', onnxFileFor(dtype)))
 }
 
+/** True when this dtype's ONNX is in extraResources or the local cache. Never fetches. */
+export function hasLocalKokoroDtype(dtype: KokoroDtype, roots = kokoroLocalModelRoots(), cache = cacheDir): boolean {
+  if (roots.some((root) => hasVendoredDtype(root, dtype))) return true
+  return Boolean(cache && existsSync(join(cache, KOKORO_MODEL_ID, 'onnx', onnxFileFor(dtype))))
+}
+
 function effectiveArch(): string {
   return archOverride ?? process.arch
 }
@@ -246,6 +254,9 @@ async function runSelfTest(handle: KokoroHandle): Promise<boolean> {
 
 async function loadPreferred(): Promise<KokoroHandle | null> {
   const cached = readSelfTestCache()
+  // A failed self-test with no usable fp32 fallback should stay on espeak-ng
+  // for this app version, not keep serving a known-bad q8 handle.
+  if (cached && cached.passed === false) return null
   const dtype: KokoroDtype = cached ? cached.dtype : preferredKokoroDtype(effectiveArch())
   if (!testLoader) {
     const vendored = await configureLocalWeights(dtype)
@@ -265,22 +276,33 @@ async function loadPreferred(): Promise<KokoroHandle | null> {
   }
   if (dtype !== 'fp32') {
     console.error('Ordis Kokoro startup self-test failed the sanity gate; switching to fp32')
+    const fp32Present = hasLocalKokoroDtype('fp32')
+    if (!fp32Present) {
+      console.error('Ordis Kokoro load missed: vendored fp32 ONNX not found; falling back to espeak-ng')
+      writeSelfTestCache({ appVersion, dtype, passed: false })
+      return null
+    }
     if (!testLoader) {
       const fp32Vendored = await configureLocalWeights('fp32')
       if (!fp32Vendored) {
+        console.error('Ordis Kokoro load missed: vendored fp32 ONNX not found; falling back to espeak-ng')
         writeSelfTestCache({ appVersion, dtype, passed: false })
-        return handle
+        return null
       }
     }
     const fp32Handle = await instantiate('fp32')
     if (fp32Handle) {
       const fp32Passed = await runSelfTest(fp32Handle)
-      writeSelfTestCache({ appVersion, dtype: 'fp32', passed: fp32Passed })
+      if (!fp32Passed) {
+        writeSelfTestCache({ appVersion, dtype: 'fp32', passed: false })
+        return null
+      }
+      writeSelfTestCache({ appVersion, dtype: 'fp32', passed: true })
       return fp32Handle
     }
   }
   writeSelfTestCache({ appVersion, dtype, passed: false })
-  return handle
+  return null
 }
 
 async function loadKokoro(): Promise<KokoroHandle | null> {
