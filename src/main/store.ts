@@ -3,7 +3,7 @@ import { leftoverPlain, packSecret, scrubSecretDisk, unpackSecret, type SecretBo
 import { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { writeFileAtomic } from './atomicWrite'
-import { PRIVATE_FILE_MODE } from './privateFile'
+import { ensurePrivateFileAndSidecars, PRIVATE_FILE_MODE } from './privateFile'
 import { readOrQuarantine } from './quarantineCorrupt'
 import { clearHistoryFile, loadHistoryFile, saveHistoryFile } from './historyStore'
 import { loadProposalsFile, saveProposalsFile } from './proposalsStore'
@@ -178,11 +178,14 @@ function parseTaskDisk(raw: unknown): HabitatTask[] {
 }
 
 export function loadTasks(): HabitatTask[] {
-  return readOrQuarantine(tasksFile(), (raw) => parseTaskDisk(JSON.parse(raw) as unknown), [])
+  const tasks = readOrQuarantine(tasksFile(), (raw) => parseTaskDisk(JSON.parse(raw) as unknown), [])
+  // tasks.json was 0644 before; tighten an existing file (and any corrupt sidecar) to 0600.
+  ensurePrivateFileAndSidecars(tasksFile())
+  return tasks
 }
 
 export function saveTasks(tasks: HabitatTask[]): void {
-  writeFileAtomic(tasksFile(), JSON.stringify(tasks, null, 2))
+  writeFileAtomic(tasksFile(), JSON.stringify(tasks, null, 2), PRIVATE_FILE_MODE)
 }
 
 export function loadHistory(): ChatMessage[] {
