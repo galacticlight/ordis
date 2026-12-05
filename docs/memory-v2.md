@@ -1,0 +1,66 @@
+# Ordis memory v2 (G9) — design and phase-1 spike
+
+Owner: Memory & Retrieval Engineer (RE for G9). Branch `feat/memory-v2`, base `main` @ `b2bd97b`.
+Status: phase 1. Slice 1 (persistent chat history) implemented; retrieval module and recall-eval
+harness are a spike, **not wired into the prompt yet**. Line refs below are at `b2bd97b`.
+
+## 1. Findings on main (b2bd97b)
+
+| # | Finding | Source |
+|---|---|---|
+| F1 | Memory capture is regex only: four patterns (like / dislike / work / "note that…remember…"); first match wins. No model extraction, no confirmation step. | `src/shared/memory/operatorMemory.ts:3-39`, `:75-87` |
+| F2 | Every memory item is pasted into the system prompt on every call (`formatMemoryBlock` → `buildSystemPrompt`); no size cap, no ranking. | `src/shared/personality/engine.ts:26-45`, `:52` |
+| F3 | The model sees the last 16 turns; RAM keeps 40. | `engine.ts:56`; `src/main/index.ts:328,357,403` |
+| F4 | Chat history was not persisted: `history` starts empty, `persist()` saved settings, memory and tasks only, so context was lost on relaunch. | `index.ts:29`, `:184-188`, `:494` |
+| F5 | Atomic write exists: temp file + fsync + rename, mode applied at creation. | `src/main/atomicWrite.ts:7-32` |
+| F6 | Corrupt-file quarantine exists: bad file renamed to `<name>.corrupt-<ts>` and load returns a fallback. Used for memory.json and tasks.json. | `src/main/quarantineCorrupt.ts:12,27`; `src/main/store.ts:119-138` |
+| F7 | Transformers.js (`@huggingface/transformers`, `^3.5.1` in package.json; 3.8.1 installed from the lockfile, read from `node_modules/@huggingface/transformers/package.json`) is used only for Kokoro TTS, in the main process, with `allowRemoteModels = false` and a vendored/cache `localModelPath`. | `package.json` deps; `src/main/kokoro.ts:63-89` |
+| F8 | The existing request pin covers the renderer `persist:ordis-habitat` session's `webRequest` only; it does not see Node-side network calls from the main process (where Transformers.js runs). | `index.ts:68-78`; `src/shared/security/habitatRequest.ts:47` |
+| F9 | Measured on this box: with `allowRemoteModels=false` and no local model, `pipeline('feature-extraction', …)` throws "file was not found locally" and made zero fetch/http/net calls (spy probe, then `tests/retrieval.test.ts`). | `tests/retrieval.test.ts` (last `retrieval makes zero network calls` case) |
+| F10 | README already claims memory "survive[s] relaunch" — true for memory.json, was not true for conversation. | `README.md:81` |
+
+Note: the gap doc cites `engine.ts:23-40,43-65` for F2 (`JARVIS-GAP-2026-12-04.md:47`); at b2bd97b the functions are at 26-45 and 47-67.
+
+## 2. Requirements challenged
+
+1. **"Persist history" → persist the last 40 turns only (same cap as RAM), not an unbounded log.** An unbounded plaintext transcript is a privacy liability with no consumer yet; retrieval over old conversation needs summaries first. Revisit when summaries ship.
+2. **JSONL append log → single JSON file via the existing atomic write.** 40 messages is a few KB; whole-file atomic rewrite reuses tested code (F5, F6) and avoids partial-line repair logic. JSONL only if/when an archive is approved.
+3. **"Embedding retrieval" first → BM25 first, embeddings optional.** Current memory is a handful of short items (F1); BM25 needs no model files (no ~20+ MB bundle decision), is deterministic, and is the required fallback anyway. Embeddings ship only if the recall eval shows BM25 misses (paraphrase cases).
+4. **"Network calls checked with `habitatRequest.ts` logging" (gap doc :147) cannot work for retrieval** (F8). Replaced by a unit-level network guard that spies fetch, http/https, net, tls and dns (`tests/helpers/networkGuard.ts`). A packaged-app check (e.g. run with network off) is still needed for release.
+5. **"LLM-assisted extraction" → model *proposes*, Operator confirms, nothing is saved silently.** Keeps the current explicit-capture contract; also limits prompt-injection writes into long-term memory.
+6. **Recall target 85% / 50 items is a placeholder (gap doc A4).** No score is claimed until the Evaluation Lead's final set exists. This phase defines the format and a retrieval-only hit@k harness.
+7. **Forget controls:** existing "forget …" voice path covers memory.json. A "clear conversation history" control is required now that chat is on disk — proposed for phase 2 (small), flagged for Dev CEO.
+
+## 3. Design
+
+### 3.1 Persistent history (implemented, slice 1)
+- File: `<userData>/history.json`, `{ "version": 1, "messages": ChatMessage[] }`, capped to `HISTORY_CAP = 40`.
+- Write: `writeFileAtomic(file, json, 0o600)` on every `persist()` (each turn and `before-quit`).
+- Read: `readOrQuarantine` at startup next to `loadMemory()`; invalid JSON or wrong shape → `history.json.corrupt-<ts>`, start empty. Malformed single entries are dropped, not quarantined.
+- Code: `src/shared/memory/chatHistory.ts` (pure parse/serialize/cap), `src/main/historyStore.ts` (file I/O, testable without Electron), `src/main/store.ts` (`loadHistory`/`saveHistory`), `src/main/index.ts` (wiring).
+- Prompt behaviour unchanged: still last 16 turns (F3), now including turns from before relaunch.
+
+### 3.2 Model-proposed memories with confirmation (phase 2, design only)
+- After a live reply, a second small prompt (or a tool call once R2 lands) returns at most N candidate items `{kind: like|dislike|fact|note, text, evidence_turn_id}`.
+- Candidates are held in RAM as `pending`; Ordis asks in-character ("Shall I log that, Operator?") and the overlay shows Save / Discard. Only an explicit yes writes memory.json. No silent writes; regex capture stays as the explicit path.
+- Dedupe against existing items (normalised text, then BM25 score threshold).
+
+### 3.3 Retrieval (spike in `src/shared/memory/retrieval.ts`, not wired)
+- Memory flattened to items (`itemsFromMemory`). `retrieve(query, items, {k, embedder})` → top-k with `method: 'embedding' | 'bm25'` and `fallbackReason`.
+- Embedder is injected; `src/main/localEmbedder.ts` sets `env.allowRemoteModels = false` and a local `localModelPath` before creating the pipeline and again before each embed; returns `null` if model files are missing (fail closed).
+- Model files: proposal `Xenova/all-MiniLM-L6-v2` (quantised ONNX), vendored into extraResources like Kokoro (`scripts/vendorVoiceExtras.cjs`) — **size and licence not verified yet; decision deferred until eval says embeddings are needed.**
+- Wiring (phase 2): `composeMessages` gets `retrieved` items instead of `formatMemoryBlock(memory)` pasting everything; always include address/name; inject top-k (k≈5) under "Relevant memory". Keep paste-all when total items ≤ k (no regression for small memories).
+
+### 3.4 Privacy invariants
+- Memory and history never leave the device except as part of the prompt the Operator already sends to their configured model endpoint (unchanged behaviour). No telemetry added.
+- Retrieval performs zero network I/O (unit-tested with the guard).
+- history.json is 0600.
+
+## 4. Recall eval
+Format and retrieval-only harness: `eval/recall/README.md`, `eval/recall/harness.ts`, three **synthetic seed** lines in `eval/recall/recall.seed.jsonl`. The 50-item set is to be authored with the Assistant Evaluation Lead.
+
+## 5. Assumptions
+- A1. 40 turns is the right persisted cap (copied from the RAM cap; not user-validated).
+- A2. Plaintext-at-rest (0600) is acceptable for history, as for memory.json today; encryption via `safeStorage` is possible but not proposed yet.
+- A3. The network guard catches calls made through the patched module exports; a library holding a pre-captured reference, or native code opening sockets, would bypass it. The probe and the test import Transformers.js after the guard is installed.
+- A4. Main-process wiring is verified by a source-guard test and code reading; the Electron app was not launched on the box (no display).
