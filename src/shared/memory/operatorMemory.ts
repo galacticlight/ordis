@@ -1,4 +1,4 @@
-import { DEFAULT_MEMORY, type ForgottenMemoryItem, type LastForgotten, type MemoryItemMeta, type OperatorMemory } from '../types'
+import { DEFAULT_MEMORY, type ForgottenMemoryItem, type ForgottenTask, type LastForgotten, type MemoryItemMeta, type OperatorMemory } from '../types'
 
 const REMEMBER_PATTERNS: { test: RegExp; apply: (memory: OperatorMemory, match: RegExpExecArray) => void }[] =
   [
@@ -39,7 +39,7 @@ const REMEMBER_PATTERNS: { test: RegExp; apply: (memory: OperatorMemory, match: 
   ]
 
 function clean(value: string | undefined): string {
-  return (value ?? '').replace(/\s+/g, ' ').trim().replace(/[.,;]+$/, '')
+  return (value ?? '').replace(/\s+/g, ' ').trim().replace(/[.,;!?]+$/, '')
 }
 
 export function createMemory(partial?: Partial<OperatorMemory>): OperatorMemory {
@@ -58,6 +58,25 @@ export function createMemory(partial?: Partial<OperatorMemory>): OperatorMemory 
   }
 }
 
+function copyForgottenTask(task: ForgottenTask): ForgottenTask {
+  return {
+    id: task.id,
+    kind: task.kind,
+    dueAt: task.dueAt,
+    prompt: task.prompt,
+    createdAt: task.createdAt,
+    ...(task.recurrence
+      ? {
+          recurrence: {
+            cadence: task.recurrence.cadence,
+            hour: task.recurrence.hour,
+            minute: task.recurrence.minute
+          }
+        }
+      : {})
+  }
+}
+
 function copyLastForgotten(batch: LastForgotten): LastForgotten {
   return {
     items: batch.items.map((item) => ({
@@ -66,6 +85,7 @@ function copyLastForgotten(batch: LastForgotten): LastForgotten {
       ...(item.factKey ? { factKey: item.factKey } : {}),
       ...(item.meta ? { meta: { ...item.meta } } : {})
     })),
+    ...(batch.tasks && batch.tasks.length > 0 ? { tasks: batch.tasks.map(copyForgottenTask) } : {}),
     forgottenAt: batch.forgottenAt,
     utterance: batch.utterance
   }
@@ -214,6 +234,15 @@ export function forgetTaskTarget(text: string): { kind: 'timer' | 'reminder'; na
   return null
 }
 
+const GENERIC_TASK_NAME_RE = /^(?:all|the|a|an|my|this|that)$/i
+
+/** Forget phrases that name a kind but not a specific task ("forget the reminder", "forget the reminders note"). */
+export function isGenericForgetTaskQuery(text: string): boolean {
+  const target = forgetTaskTarget(text)
+  if (!target) return false
+  return !target.name || GENERIC_TASK_NAME_RE.test(target.name)
+}
+
 export function isForgetQuery(text: string): boolean {
   const folded = foldApostrophes(text)
   if (/\bdon'?t forget\b/i.test(folded)) return false
@@ -338,6 +367,11 @@ function isConfidentForget(needle: string, candidates: ForgottenMemoryItem[]): b
   if (!candidate) return false
   if (candidate.text.toLowerCase() === needle.toLowerCase()) return true
   if (candidate.kind === 'fact' && candidate.factKey?.toLowerCase() === needle.toLowerCase()) return true
+  // N3 (QA PR #11): a unique single-token needle that only appears inside a multi-word item
+  // (e.g. "forget mom" vs "call mom") must ask before deleting.
+  const needleIsSingleToken = !/\s/.test(needle.trim())
+  const textIsMultiWord = /\s/.test(candidate.text.trim())
+  if (needleIsSingleToken && textIsMultiWord) return false
   // Unique whole-phrase containment is confident only when the needle is specific (not a short pronoun).
   return needle.trim().length >= 3
 }
@@ -381,6 +415,25 @@ export function applyForgetItems(
   next.updatedAt = now
   next.lastForgotten = { items: snapshot, forgottenAt: now, utterance }
   return { memory: next, removed }
+}
+
+/** Record foundry tasks cancelled through a forget phrase so undo can restore them. */
+export function recordForgottenTasks(
+  memory: OperatorMemory,
+  tasks: readonly ForgottenTask[],
+  utterance: string,
+  now = Date.now()
+): OperatorMemory {
+  if (tasks.length === 0) return createMemory(memory)
+  const next = createMemory(memory)
+  next.updatedAt = now
+  next.lastForgotten = {
+    items: [],
+    tasks: tasks.map(copyForgottenTask),
+    forgottenAt: now,
+    utterance
+  }
+  return next
 }
 
 export function forgetFromUtterance(
@@ -493,9 +546,12 @@ export function handleForgetConfirmTurn(
 export function undoLastForget(
   memory: OperatorMemory,
   now = Date.now()
-): { memory: OperatorMemory; restored: ForgottenMemoryItem[] } {
+): { memory: OperatorMemory; restored: ForgottenMemoryItem[]; restoredTasks: ForgottenTask[] } {
   const batch = memory.lastForgotten
-  if (!batch?.items.length) return { memory: createMemory(memory), restored: [] }
+  const empty = { memory: createMemory(memory), restored: [] as ForgottenMemoryItem[], restoredTasks: [] as ForgottenTask[] }
+  if (!batch) return empty
+  const restoredTasks = (batch.tasks ?? []).map(copyForgottenTask)
+  if (!batch.items.length && restoredTasks.length === 0) return empty
   const next = createMemory({ ...memory, lastForgotten: undefined })
   delete next.lastForgotten
   const itemMeta = { ...(next.itemMeta ?? {}) }
@@ -512,15 +568,28 @@ export function undoLastForget(
   }
   next.itemMeta = itemMeta
   next.updatedAt = now
-  return { memory: next, restored }
+  return { memory: next, restored, restoredTasks }
 }
 
-export function undoForgetReply(restored: ForgottenMemoryItem[]): string {
-  if (restored.length === 0) return 'There is nothing recent to restore, Operator.'
-  if (restored.length === 1) {
-    return `Restored, Operator. Ordis has returned ${describeForgotten(restored[0] ?? { kind: 'note', text: 'that note' })}.`
+export function undoForgetReply(restored: ForgottenMemoryItem[], restoredTasks: ForgottenTask[] = []): string {
+  if (restored.length === 0 && restoredTasks.length === 0) {
+    return 'There is nothing recent to restore, Operator.'
   }
-  return 'Restored, Operator. Ordis has returned those habitat notes.'
+  if (restored.length === 0) {
+    if (restoredTasks.length === 1) {
+      const task = restoredTasks[0]
+      if (task?.prompt) return `Restored, Operator. Ordis has returned the ${task.kind} to ${task.prompt}.`
+      return `Restored, Operator. Ordis has returned that ${task?.kind ?? 'timer or reminder'}.`
+    }
+    return 'Restored, Operator. Ordis has returned those timers and reminders.'
+  }
+  if (restoredTasks.length === 0) {
+    if (restored.length === 1) {
+      return `Restored, Operator. Ordis has returned ${describeForgotten(restored[0] ?? { kind: 'note', text: 'that note' })}.`
+    }
+    return 'Restored, Operator. Ordis has returned those habitat notes.'
+  }
+  return 'Restored, Operator. Ordis has returned those habitat notes and foundry tasks.'
 }
 
 export function isRecallQuery(text: string): boolean {
@@ -612,34 +681,87 @@ export function parseMemoryJson(raw: string): OperatorMemory {
   })
 }
 
+function parseForgottenTask(raw: unknown): ForgottenTask | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const rec = raw as {
+    id?: unknown
+    kind?: unknown
+    dueAt?: unknown
+    prompt?: unknown
+    createdAt?: unknown
+    recurrence?: unknown
+  }
+  if (typeof rec.id !== 'string' || !rec.id) return undefined
+  if (rec.kind !== 'timer' && rec.kind !== 'reminder') return undefined
+  if (typeof rec.dueAt !== 'number' || !Number.isFinite(rec.dueAt)) return undefined
+  if (typeof rec.prompt !== 'string') return undefined
+  if (typeof rec.createdAt !== 'number' || !Number.isFinite(rec.createdAt)) return undefined
+  const task: ForgottenTask = {
+    id: rec.id,
+    kind: rec.kind,
+    dueAt: rec.dueAt,
+    prompt: rec.prompt,
+    createdAt: rec.createdAt
+  }
+  if (rec.recurrence && typeof rec.recurrence === 'object' && !Array.isArray(rec.recurrence)) {
+    const cadence = (rec.recurrence as { cadence?: unknown }).cadence
+    const hour = (rec.recurrence as { hour?: unknown }).hour
+    const minute = (rec.recurrence as { minute?: unknown }).minute
+    if (
+      (cadence === 'daily' || cadence === 'weekdays') &&
+      typeof hour === 'number' &&
+      Number.isFinite(hour) &&
+      typeof minute === 'number' &&
+      Number.isFinite(minute)
+    ) {
+      const h = Math.trunc(hour)
+      const m = Math.trunc(minute)
+      if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+        task.recurrence = { cadence, hour: h, minute: m }
+      }
+    }
+  }
+  return task
+}
+
 function parseLastForgotten(raw: unknown): LastForgotten | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
-  const rec = raw as { items?: unknown; forgottenAt?: unknown; utterance?: unknown }
-  if (!Array.isArray(rec.items) || typeof rec.forgottenAt !== 'number' || !Number.isFinite(rec.forgottenAt)) {
+  const rec = raw as { items?: unknown; tasks?: unknown; forgottenAt?: unknown; utterance?: unknown }
+  if (typeof rec.forgottenAt !== 'number' || !Number.isFinite(rec.forgottenAt)) {
     return undefined
   }
   const kinds: ForgottenMemoryItem['kind'][] = ['like', 'dislike', 'note', 'fact']
   const items: ForgottenMemoryItem[] = []
-  for (const entry of rec.items) {
-    if (!entry || typeof entry !== 'object') continue
-    const item = entry as { kind?: unknown; text?: unknown; factKey?: unknown; meta?: unknown }
-    if (!kinds.includes(item.kind as ForgottenMemoryItem['kind'])) continue
-    if (typeof item.text !== 'string' || !item.text) continue
-    const kind = item.kind as ForgottenMemoryItem['kind']
-    if (kind === 'fact' && (typeof item.factKey !== 'string' || !item.factKey)) continue
-    const out: ForgottenMemoryItem = { kind, text: item.text }
-    if (kind === 'fact') out.factKey = item.factKey as string
-    const meta = item.meta && typeof item.meta === 'object' && !Array.isArray(item.meta)
-      ? (item.meta as { createdAt?: unknown; migrated?: unknown })
-      : null
-    if (meta && typeof meta.createdAt === 'number' && Number.isFinite(meta.createdAt)) {
-      out.meta = meta.migrated === true ? { createdAt: meta.createdAt, migrated: true } : { createdAt: meta.createdAt }
+  if (Array.isArray(rec.items)) {
+    for (const entry of rec.items) {
+      if (!entry || typeof entry !== 'object') continue
+      const item = entry as { kind?: unknown; text?: unknown; factKey?: unknown; meta?: unknown }
+      if (!kinds.includes(item.kind as ForgottenMemoryItem['kind'])) continue
+      if (typeof item.text !== 'string' || !item.text) continue
+      const kind = item.kind as ForgottenMemoryItem['kind']
+      if (kind === 'fact' && (typeof item.factKey !== 'string' || !item.factKey)) continue
+      const out: ForgottenMemoryItem = { kind, text: item.text }
+      if (kind === 'fact') out.factKey = item.factKey as string
+      const meta = item.meta && typeof item.meta === 'object' && !Array.isArray(item.meta)
+        ? (item.meta as { createdAt?: unknown; migrated?: unknown })
+        : null
+      if (meta && typeof meta.createdAt === 'number' && Number.isFinite(meta.createdAt)) {
+        out.meta = meta.migrated === true ? { createdAt: meta.createdAt, migrated: true } : { createdAt: meta.createdAt }
+      }
+      items.push(out)
     }
-    items.push(out)
   }
-  if (items.length === 0) return undefined
+  const tasks: ForgottenTask[] = []
+  if (Array.isArray(rec.tasks)) {
+    for (const entry of rec.tasks) {
+      const task = parseForgottenTask(entry)
+      if (task) tasks.push(task)
+    }
+  }
+  if (items.length === 0 && tasks.length === 0) return undefined
   return {
     items,
+    ...(tasks.length > 0 ? { tasks } : {}),
     forgottenAt: rec.forgottenAt,
     utterance: typeof rec.utterance === 'string' ? rec.utterance : ''
   }

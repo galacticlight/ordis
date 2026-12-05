@@ -62,8 +62,9 @@ export interface OperatorMemory {
    */
   itemMeta?: Record<string, MemoryItemMeta>
   /**
-   * Last deleted memory batch, kept so the Operator can undo one forget. Additive; old readers
-   * ignore it. Only the most recent delete is retained.
+   * Last deleted memory batch, and any foundry tasks cancelled through a forget phrase, kept so
+   * the Operator can undo one forget. Additive; old readers ignore it. Only the most recent
+   * forget is retained.
    */
   lastForgotten?: LastForgotten
 }
@@ -75,8 +76,19 @@ export interface ForgottenMemoryItem {
   meta?: MemoryItemMeta
 }
 
+export interface ForgottenTask {
+  id: string
+  kind: 'timer' | 'reminder'
+  dueAt: number
+  prompt: string
+  createdAt: number
+  recurrence?: { cadence: 'daily' | 'weekdays'; hour: number; minute: number }
+}
+
 export interface LastForgotten {
   items: ForgottenMemoryItem[]
+  /** Foundry tasks cancelled by a forget phrase; omitted for memory-only forgets. */
+  tasks?: ForgottenTask[]
   forgottenAt: number
   utterance: string
 }
