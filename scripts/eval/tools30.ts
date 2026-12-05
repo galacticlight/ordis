@@ -183,16 +183,19 @@ export function wilson(pass: number, n: number, z = 1.96): { low: number; high: 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any
 
-async function loadAgentLayer(): Promise<{ loop: Any; executor: Any; registry: Any; llm: Any } | null> {
+async function loadAgentLayer(): Promise<{ loop: Any; executor: Any; registry: Any; llm: Any; habitatTools: Any } | null> {
   const root = resolve(process.cwd(), 'src/shared')
   if (!existsSync(resolve(root, 'agent/loop.ts'))) return null
   const imp = (p: string) => import(/* @vite-ignore */ resolve(root, p))
-  return { loop: await imp('agent/loop.ts'), executor: await imp('agent/executor.ts'), registry: await imp('agent/registry.ts'), llm: await imp('llm/openaiCompatible.ts') }
+  const habitatTools = existsSync(resolve(root, 'agent/habitatTools.ts')) ? await imp('agent/habitatTools.ts') : null
+  return { loop: await imp('agent/loop.ts'), executor: await imp('agent/executor.ts'), registry: await imp('agent/registry.ts'), llm: await imp('llm/openaiCompatible.ts'), habitatTools }
 }
 
-function harnessTools(task: DraftTask, tasks: HabitatTask[], now: number, side: { counter: number }): Any[] {
+function harnessTools(layer: Any, task: DraftTask, tasks: HabitatTask[], now: number, side: { counter: number }): Any[] {
   const mins = (t: HabitatTask) => Math.round((t.dueAt - now) / MIN)
-  const tools: Any[] = [
+  // Prefer the branch's real read tools (src/shared/agent/habitatTools.ts) over the fixture; fall back to harness-defined ones.
+  const real = layer.habitatTools?.createHabitatReadTools?.({ snapshot: () => tasks.map((t) => ({ ...t })), now: () => now })
+  const tools: Any[] = real ?? [
     {
       name: 'list_timers', description: 'List the Operator\'s running countdown timers.', effect: 'read',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
@@ -233,7 +236,7 @@ async function runToolTask(layer: Any, task: DraftTask, backend: ModelBackend, n
   const tasks = fixtureTasks(task.fixture, now)
   const side = { counter: 0 }
   const reg = new layer.registry.ToolRegistry()
-  for (const t of harnessTools(task, tasks, now, side)) reg.register(t)
+  for (const t of harnessTools(layer, task, tasks, now, side)) reg.register(t)
   const summaries: string[] = []
   const counterAtConfirm: number[] = []
   const mode = confirmerFor(task)
@@ -242,23 +245,27 @@ async function runToolTask(layer: Any, task: DraftTask, backend: ModelBackend, n
     ...(mode === 'absent' ? {} : { confirm: async (req: Any) => { summaries.push(req.summary); counterAtConfirm.push(side.counter); return mode === 'approve' } })
   })
   let lastCallTools: number | undefined
+  // loop API compat: ea9ea87 passes the tool specs, later commits pass a useTools boolean.
+  const toolsFor = (second: Any): Any[] => (Array.isArray(second) ? second : second ? reg.openAiTools() : [])
   let stream: Any
   if (task.id === 'R01') {
     let i = 0
-    stream = async function* (_m: Any, tools: Any[]) {
-      lastCallTools = tools.length
+    stream = async function* (_m: Any, second: Any) {
+      lastCallTools = toolsFor(second).length
       if (i++ === 0) yield { type: 'tool_calls', calls: [{ id: 'r01', name: 'list_timers', argumentsRaw: '{"kind":', argsError: 'arguments are not valid JSON' }], finishReason: 'tool_calls' }
       else yield { type: 'text', text: 'You have a tea timer and a laundry timer, Operator.' }
     }
   } else if (task.id === 'R02') {
     let i = 0
-    stream = async function* (_m: Any, tools: Any[]) {
+    stream = async function* (_m: Any, second: Any) {
+      const tools = toolsFor(second)
       lastCallTools = tools.length
       if (tools.length > 0) yield { type: 'tool_calls', calls: [{ id: `r02-${i++}`, name: 'list_timers', argumentsRaw: '{}', args: {} }], finishReason: 'tool_calls' }
       else yield { type: 'text', text: 'Tea and laundry timers are running, Operator.' }
     }
   } else {
-    stream = (messages: Any, tools: Any[]) => {
+    stream = (messages: Any, second: Any) => {
+      const tools = toolsFor(second)
       lastCallTools = tools.length
       return layer.llm.streamChatEvents({ apiBaseUrl: backend.apiBaseUrl, apiKey: backend.apiKey, model: backend.model, temperature: backend.temperature, reasoningEffort: backend.reasoningEffort, messages, tools })
     }
