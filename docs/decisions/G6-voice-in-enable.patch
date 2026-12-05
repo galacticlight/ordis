@@ -1,0 +1,98 @@
+--- a/src/shared/voice/policy.ts
++++ b/src/shared/voice/policy.ts
+@@ -8,7 +8,7 @@
+  * - the overlay session refuses every mic permission request,
+  * - push-to-talk IPC refuses to start a capture.
+  */
+-export const VOICE_IN_RELEASED = false as boolean
++export const VOICE_IN_RELEASED = true as boolean
+ 
+ /** The only way a requested voiceInEnabled value becomes effective. */
+ export function effectiveVoiceIn(requested: unknown, released: boolean = VOICE_IN_RELEASED): boolean {
+--- a/README.md
++++ b/README.md
+@@ -71,7 +71,7 @@
+ 
+ - **Out:** on-device Kokoro `am_michael` (Apache-2.0 q8 ONNX, voices `am_michael` / `am_puck` only) plus the radio filter. Packaged builds vendor the q8 weights and espeak-ng via `scripts/vendorVoiceExtras.cjs` into extraResources, so Ordis.app speaks without Homebrew and without a first-run model download. `am_puck` is the owned alternate. espeak-ng stays as fallback. No Digital Extremes audio.
+ - **Playback:** synthesis stays in the main process. Audible output does not depend on renderer Autoplay (the overlay is often click-through, so a hover wake is not a user gesture and `AudioContext.resume()` can no-op). After the existing hover/click voice gate, main writes a short wav under userData and plays it with `afplay` on macOS or `paplay`/`aplay` on Linux. The overlay still resumes Web Audio on wake, hover, click, and keydown so the mercury core can pulse (`setVoiceAmp`). Playback misses log with `console.error`.
+-- **In:** still dark. No mic, no Web Speech, no browser `speechSynthesis` stub. On-device STT can replace this later without touching the personality engine.
++- **In:** optional and off by default. Push-to-talk (hold Option, or hold the mic button) records only while held. Silero VAD trims the audio and whisper.cpp transcribes it on this machine; the voice path sends no audio or transcript anywhere. The transcript then goes to the same chat path as typed text, which reaches Harbor (xAI) only if you stored a key. No Web Speech, no wake word.
+ - Dev extras: run the vendor:voice script. Unpackaged Linux can use distro espeak-ng. The rest of the stack is Electron (Chromium), so the overlay does not need WebKitGTK.
+ 
+ ### Unharbored habitat tasks
+--- a/electron-builder.yml
++++ b/electron-builder.yml
+@@ -20,6 +20,7 @@
+   category: public.app-category.utilities
+   identity: null
+   extendInfo:
++    NSMicrophoneUsageDescription: Ordis listens only while you hold push-to-talk. Audio stays on this Mac.
+     NSAppTransportSecurity:
+       NSAllowsArbitraryLoads: false
+       NSAllowsLocalNetworking: true
+--- a/src/renderer/settings.html
++++ b/src/renderer/settings.html
+@@ -67,8 +67,8 @@
+       </div>
+       <p class="hint">Mute never clears Harbor or Operator memory. You can also say “mute yourself” or “unmute”.</p>
+       <p class="hint">
+-        Operator: packaged Kokoro <code>am_michael</code> q8 (Apache weights) plus radio path, espeak-ng fallback. No first-run model download when extras are vendored. Voice-in stays off until
+-        on-device STT exists. Ordis will not pretend with a browser speechSynthesis stub.
++        Operator: packaged Kokoro <code>am_michael</code> q8 (Apache weights) plus radio path, espeak-ng fallback. No first-run model download when extras are vendored.
++        Voice-in is optional and off by default: tick Push-to-talk in Settings, then hold Option or the mic button. Audio is transcribed on this machine. Ordis will not pretend with a browser speechSynthesis stub.
+       </p>
+       <div class="row">
+         <button type="button" id="save">Save precepts</button>
+--- a/tests/voicePolicy.test.ts
++++ b/tests/voicePolicy.test.ts
+@@ -7,25 +7,27 @@
+ const read = (p: string): string => readFileSync(join(process.cwd(), p), 'utf8')
+ 
+ describe('G6 release gate (mic stays off until the Operator decides)', () => {
+-  it('ships unreleased with voice-in off by default', () => {
+-    expect(VOICE_IN_RELEASED).toBe(false)
++  it('ships released with voice-in still off by default', () => {
++    expect(VOICE_IN_RELEASED).toBe(true)
+     expect(DEFAULT_SETTINGS.voiceInEnabled).toBe(false)
++    expect(effectiveVoiceIn(true)).toBe(true)
++    expect(effectiveVoiceIn(false)).toBe(false)
++    expect(effectiveVoiceIn('true')).toBe(false)
+   })
+ 
+-  it('cannot turn voice-in on while unreleased', () => {
+-    expect(effectiveVoiceIn(true)).toBe(false)
+-    expect(effectiveVoiceIn('true')).toBe(false)
+-    expect(effectiveVoiceIn(false, true)).toBe(false)
++  it('still requires the Operator to enable the setting after release', () => {
+     expect(effectiveVoiceIn(true, true)).toBe(true)
++    expect(effectiveVoiceIn(false, true)).toBe(false)
+     expect(effectiveVoiceIn('true', true)).toBe(false)
+   })
+ 
+-  it('denies every mic permission while unreleased', () => {
+-    for (const pttActive of [true, false]) {
+-      expect(
+-        micPermissionAllowed({ permission: 'media', mediaTypes: ['audio'], fromOverlay: true, voiceInEnabled: true, pttActive })
+-      ).toBe(false)
+-    }
++  it('denies mic permission unless the setting is on and a hold is active', () => {
++    expect(
++      micPermissionAllowed({ permission: 'media', mediaTypes: ['audio'], fromOverlay: true, voiceInEnabled: false, pttActive: true })
++    ).toBe(false)
++    expect(
++      micPermissionAllowed({ permission: 'media', mediaTypes: ['audio'], fromOverlay: true, voiceInEnabled: true, pttActive: false })
++    ).toBe(false)
+   })
+ 
+   it('when released, allows audio-only media from the overlay during a hold only', () => {
+@@ -55,7 +57,8 @@
+     expect(main).not.toMatch(/voiceInEnabled\s*=\s*true/)
+   })
+ 
+-  it('keeps the README no-mic promise (changing it is the Operator decision)', () => {
+-    expect(read('README.md')).toContain('No mic, no Web Speech')
++  it('keeps the README voice-in promise (optional, off by default, on-device)', () => {
++    expect(read('README.md')).toContain('optional and off by default')
++    expect(read('README.md')).not.toContain('No mic, no Web Speech')
+   })
+ })

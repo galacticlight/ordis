@@ -1,4 +1,4 @@
-import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeImage, powerMonitor, session, Tray, screen, shell, type NativeImage, type Session } from 'electron'
+import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeImage, powerMonitor, session, systemPreferences, Tray, screen, shell, type NativeImage, type Session } from 'electron'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -8,7 +8,9 @@ import { canonicalReply, composeMessages, greeting, LiveCaptionGuard, newMessage
 import { loadPersonalityPack } from '../shared/personality/pack'
 import { guardOutgoing } from '../shared/personality/traps'
 import { ingestOperatorUtterance } from '../shared/memory/operatorMemory'
-import { health, streamChatCompletion, LlmError } from '../shared/llm/provider'
+import { health, LlmError } from '../shared/llm/provider'
+import { HARBOR_UNLINKED, streamWithFallback, type ProviderTier } from '../shared/llm/chain'
+import { normalizeLocalSettings, probeLocal, resolveLocalBaseUrl } from '../shared/llm/localEndpoint'
 import { loadMemory, loadSettings, loadTasks, saveMemory, saveSettings, saveTasks, toPublicSettings } from './store'
 import { PlaintextKeyRefused } from '../shared/secrets'
 import { cancelTtsQueue, enqueueSynthesize, primePackagedEspeakEnv, ttsAvailable } from './tts'
@@ -20,6 +22,11 @@ import { isHabitatRequestAllowed, overlayContentSecurityPolicy, type HabitatAllo
 import { isOverHit, isOverWindow } from '../shared/overlay/hitTest'
 import { resolvePreload } from './preloadPath'
 import { overlayPageUrl, resolveMercuryFlag } from './overlayUrl'
+import { effectiveVoiceIn, micPermissionAllowed } from '../shared/voice/policy'
+import { createVoiceIn } from './voice/voiceIn'
+import { createSileroVad, findSileroModel } from './voice/sileroVad'
+import { createWhisperStt, findWhisperCli, findWhisperModel } from './voice/whisperCpp'
+import { parseVoiceInWhisperModel } from '../shared/voice/whisperModels'
 
 let overlay: BrowserWindow | null = null
 let settingsWin: BrowserWindow | null = null
@@ -34,6 +41,40 @@ let hoverArmed = true
 let cursorPoll: ReturnType<typeof setInterval> | null = null
 let pendingGreeting = ''
 const voiceGate = createVoiceGate()
+
+function packagedResources(): string | undefined {
+  return typeof process.resourcesPath === 'string' && process.resourcesPath.length > 0 ? process.resourcesPath : undefined
+}
+
+// G6 push-to-talk. Dormant while VOICE_IN_RELEASED is false (src/shared/voice/policy.ts).
+const voiceIn = createVoiceIn({
+  voiceInSetting: () => settings.voiceInEnabled,
+  loadVad: async () => {
+    const model = findSileroModel(packagedResources(), app.getPath('userData'))
+    if (!model) return null
+    try {
+      return await createSileroVad(model)
+    } catch (error) {
+      console.error('Ordis voice-in: Silero VAD failed to load', error)
+      return null
+    }
+  },
+  loadStt: () => {
+    const bin = findWhisperCli(packagedResources())
+    const model = findWhisperModel(packagedResources(), app.getPath('userData'), settings.voiceInWhisperModel)
+    if (!bin || !model) return null
+    return createWhisperStt({ bin, model, scratchDir: join(app.getPath('userData'), 'voice-in-scratch') })
+  },
+  sttKey: () => settings.voiceInWhisperModel,
+  onStatus: (status) => sendOverlay('ordis:status', status),
+  onCaption: (text) => {
+    for (const chunk of streamText(text)) sendOverlay('ordis:chunk', chunk)
+  },
+  onTranscript: async (text) => {
+    sendOverlay('ordis:heard', text)
+    await runChat(text)
+  }
+})
 
 function captionAndSpeak(text: string): void {
   const full = guardOutgoing(text)
@@ -71,7 +112,18 @@ function pinHabitatSession(): Session {
     return ses
   }
   habitatPinned = true
-  ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
+  ses.setPermissionRequestHandler((wc, permission, callback, details) => {
+    const mediaTypes = (details as { mediaTypes?: string[] } | undefined)?.mediaTypes
+    callback(
+      micPermissionAllowed({
+        permission,
+        mediaTypes,
+        fromOverlay: Boolean(overlay && !overlay.isDestroyed() && wc === overlay.webContents),
+        voiceInEnabled: effectiveVoiceIn(settings.voiceInEnabled),
+        pttActive: voiceIn.isCapturing()
+      })
+    )
+  })
   ses.webRequest.onBeforeRequest((details, callback) => {
     const allowed = isHabitatRequestAllowed(details.url, habitatAllowOrigins())
     callback(allowed ? {} : { cancel: true })
@@ -213,6 +265,7 @@ function speak(text: string): void {
     const pcm = Buffer.from(result.pcm.buffer, result.pcm.byteOffset, result.pcm.byteLength)
     const speakers = startOsPlayback(result.pcm, result.sampleRate, app.getPath('userData'))
     if (!speakers) console.error('Ordis playback missed: native player unavailable')
+    else voiceIn.noteAudioStarted()
     sendOverlay('ordis:voice', { sampleRate: result.sampleRate, pcm, speakers })
   })
 }
@@ -364,29 +417,59 @@ async function runChat(text: string): Promise<void> {
   history.push(newMessage('operator', trimmed))
   const config = { apiKey: settings.apiKey, apiBaseUrl: settings.apiBaseUrl }
   let full = ''
+  const speakCanned = (text: string): void => {
+    full = guardOutgoing(text)
+    sendOverlay('ordis:status', 'speaking')
+    for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
+    speak(full)
+  }
   try {
-    if (!settings.apiKey.trim() || !settings.apiBaseUrl.trim()) {
-      full = guardOutgoing(offlineReply(trimmed, config))
-      sendOverlay('ordis:status', 'speaking')
-      for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
-      speak(full)
-    } else {
-      sendOverlay('ordis:status', 'speaking')
-      const messages = composeMessages(memory, history.slice(0, -1), trimmed)
-      const live = new LiveCaptionGuard()
-      const prefix = { value: '' }
-      for await (const token of streamChatCompletion({
+    const messages = composeMessages(memory, history.slice(0, -1), trimmed)
+    const live = new LiveCaptionGuard()
+    const prefix = { value: '' }
+    let tier: ProviderTier | null = null
+    let harborFault: string | null = null
+    for await (const event of streamWithFallback({
+      local: {
+        enabled: settings.localEnabled,
+        backend: settings.localBackend,
+        profile: settings.localProfile,
+        baseUrl: settings.localBaseUrl,
+        model: settings.localModel
+      },
+      harbor: {
         apiBaseUrl: settings.apiBaseUrl,
         apiKey: settings.apiKey,
         model: settings.model,
-        temperature: settings.temperature,
-        reasoningEffort: OVERLAY_REASONING_EFFORT,
-        messages,
-        signal: abort.signal
-      })) {
-        for (const chunk of live.push(token)) sendOverlay('ordis:chunk', chunk)
-        speakLiveDelta(live.text, prefix)
+        reasoningEffort: OVERLAY_REASONING_EFFORT
+      },
+      temperature: settings.temperature,
+      messages,
+      signal: abort.signal
+    })) {
+      if (event.type === 'tier') {
+        tier = event.tier
+        harborFault = event.skipped.find((skip) => skip.tier === 'harbor' && skip.reason !== HARBOR_UNLINKED)?.reason ?? null
+        if (event.tier !== 'offline') sendOverlay('ordis:status', 'speaking')
+        continue
       }
+      if (event.type === 'firstToken') {
+        // Local-only console mark for latency work (G1/R6); never sent off the machine.
+        console.info(`[ordis] first token via ${event.tier}: ${event.msFromRequest} ms from request, ${event.msFromTurn} ms from turn`)
+        continue
+      }
+      if (event.type !== 'token') continue // tool_calls belong to an injected tools stream, not the plain caption path
+      for (const chunk of live.push(event.value)) sendOverlay('ordis:chunk', chunk)
+      speakLiveDelta(live.text, prefix)
+    }
+    if (tier === 'offline') {
+      // Keep the pre-G1 wording when a linked Harbor failed; unlinked stays a plain precept.
+      speakCanned(
+        harborFault
+          ? `Operator, the live link failed (${harborFault}). ${offlineReply(trimmed, config)}`
+          : offlineReply(trimmed, config)
+      )
+    } else {
       for (const chunk of live.finish()) sendOverlay('ordis:chunk', chunk)
       speakLiveDelta(live.text, prefix)
       full = live.text
@@ -394,10 +477,7 @@ async function runChat(text: string): Promise<void> {
   } catch (error) {
     if (abort.signal.aborted) return
     const message = error instanceof LlmError ? error.message : error instanceof Error ? error.message : 'Vocalizer fault'
-    full = guardOutgoing(`Operator, the live link failed (${message}). ${offlineReply(trimmed, config)}`)
-    sendOverlay('ordis:status', 'speaking')
-    for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
-    speak(full)
+    speakCanned(`Operator, the live link failed (${message}). ${offlineReply(trimmed, config)}`)
   }
   history.push(newMessage('ordis', full))
   if (history.length > 40) history = history.slice(-40)
@@ -427,12 +507,17 @@ function registerIpc(): void {
     if (typeof patch.apiBaseUrl === 'string') next.apiBaseUrl = patch.apiBaseUrl.trim()
     if (typeof patch.model === 'string') next.model = patch.model.trim()
     if (typeof patch.temperature === 'number') next.temperature = patch.temperature
+    Object.assign(next, normalizeLocalSettings(patch, next))
     if (typeof patch.alwaysOnTop === 'boolean') next.alwaysOnTop = patch.alwaysOnTop
     if (typeof patch.clickThroughIdle === 'boolean') next.clickThroughIdle = patch.clickThroughIdle
     if (typeof patch.captionsEnabled === 'boolean') next.captionsEnabled = patch.captionsEnabled
     if (typeof patch.chatterFrequency === 'number') next.chatterFrequency = patch.chatterFrequency
     if (typeof patch.voiceOutEnabled === 'boolean') next.voiceOutEnabled = patch.voiceOutEnabled
-    next.voiceInEnabled = false
+    // G6 release gate: stays false while VOICE_IN_RELEASED is false (src/shared/voice/policy.ts).
+    next.voiceInEnabled = effectiveVoiceIn(typeof patch.voiceInEnabled === 'boolean' ? patch.voiceInEnabled : next.voiceInEnabled)
+    if (patch.voiceInWhisperModel !== undefined) {
+      next.voiceInWhisperModel = parseVoiceInWhisperModel(patch.voiceInWhisperModel)
+    }
     // Explicit clear unlinks Harbor without wiping other prefs; omitted apiKey leaves the stored key.
     if (patch.clearApiKey === true) next.apiKey = ''
     else if (typeof patch.apiKey === 'string') next.apiKey = patch.apiKey.trim()
@@ -456,6 +541,10 @@ function registerIpc(): void {
     return toPublicSettings(settings)
   })
   ipcMain.handle('settings:test', async () => {
+    if (!settings.apiKey.trim() && settings.localEnabled) {
+      const local = await probeLocal(resolveLocalBaseUrl(settings.localBackend, settings.localBaseUrl))
+      if (local.ok) return { ok: true }
+    }
     if (!settings.apiKey.trim()) return { ok: false, error: 'No key stored. Ordis will speak from local precepts.' }
     return health(settings.apiBaseUrl, settings.apiKey)
   })
@@ -480,6 +569,30 @@ function registerIpc(): void {
     speakGreetingIfDue()
   })
   ipcMain.handle('app:quit', () => app.quit())
+  const fromOverlay = (sender: Electron.WebContents): boolean =>
+    Boolean(overlay && !overlay.isDestroyed() && sender === overlay.webContents)
+  ipcMain.handle('voice:ptt-start', async (e) => {
+    if (!fromOverlay(e.sender) || !effectiveVoiceIn(settings.voiceInEnabled)) return false
+    if (process.platform === 'darwin') {
+      const status = systemPreferences.getMediaAccessStatus('microphone')
+      if (status !== 'granted') {
+        const granted = await systemPreferences.askForMediaAccess('microphone').catch(() => false)
+        if (!granted) return false
+      }
+    }
+    cancelTtsQueue()
+    return voiceIn.start()
+  })
+  ipcMain.on('voice:ptt-chunk', (e, chunk: unknown) => {
+    if (fromOverlay(e.sender)) voiceIn.chunk(chunk)
+  })
+  ipcMain.handle('voice:ptt-end', async (e) => {
+    if (!fromOverlay(e.sender)) return
+    await voiceIn.end()
+  })
+  ipcMain.handle('voice:ptt-cancel', (e) => {
+    if (fromOverlay(e.sender)) voiceIn.cancel()
+  })
 }
 
 app.commandLine.appendSwitch('enable-transparent-visuals')
