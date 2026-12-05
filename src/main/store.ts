@@ -3,17 +3,32 @@ import { leftoverPlain, packSecret, scrubSecretDisk, unpackSecret, type SecretBo
 import { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { writeFileAtomic } from './atomicWrite'
+import { ensurePrivateFileAndSidecars, PRIVATE_FILE_MODE } from './privateFile'
 import { readOrQuarantine } from './quarantineCorrupt'
+import { clearHistoryFile, loadHistoryFile, saveHistoryFile } from './historyStore'
+import { loadProposalsFile, saveProposalsFile } from './proposalsStore'
+import {
+  loadMemoryGuarded,
+  newMemoryDiskState,
+  PRE_V2_BACKUP_NAME,
+  type MemoryDegradedReason
+} from './memoryMigration'
+import { loadVectorCache, saveVectorCache, syncVectorCache, type ModelSignature } from './vectorCache'
+import { itemsFromMemory, type Embedder } from '../shared/memory/retrieval'
+import type { MemoryProposal } from '../shared/memory/proposals'
 import {
   DEFAULT_SETTINGS,
   type AppSettings,
   type OperatorMemory,
   type PublicSettings
 } from '../shared/types'
-import { createMemory, parseMemoryJson, serializeMemoryJson } from '../shared/memory/operatorMemory'
+import { localSettingsFromEnv, normalizeLocalSettings } from '../shared/llm/localEndpoint'
+import { normalizeRoots } from './fileSandbox'
+import { serializeMemoryJson } from '../shared/memory/operatorMemory'
 import { normalizeTasks, type HabitatTask } from '../shared/habitat/tasks'
 import { effectiveVoiceIn, VOICE_IN_RELEASED } from '../shared/voice/policy'
 import { parseVoiceInWhisperModel } from '../shared/voice/whisperModels'
+import type { ChatMessage } from '../shared/types'
 
 function dir(): string {
   const d = app.getPath('userData')
@@ -37,6 +52,14 @@ function tasksFile(): string {
   return join(dir(), 'tasks.json')
 }
 
+function proposalsFile(): string {
+  return join(dir(), 'proposals.json')
+}
+
+function historyFile(): string {
+  return join(dir(), 'history.json')
+}
+
 function electronSecretBox(): SecretBox {
   return {
     isAvailable: () => {
@@ -56,7 +79,8 @@ export function loadSettings(): AppSettings {
     ...DEFAULT_SETTINGS,
     apiBaseUrl: process.env.ORDIS_API_BASE_URL?.trim() || DEFAULT_SETTINGS.apiBaseUrl,
     model: process.env.ORDIS_MODEL?.trim() || DEFAULT_SETTINGS.model,
-    apiKey: (process.env.ORDIS_API_KEY ?? '').trim()
+    apiKey: (process.env.ORDIS_API_KEY ?? '').trim(),
+    ...localSettingsFromEnv(process.env, DEFAULT_SETTINGS)
   }
   try {
     if (existsSync(settingsFile())) {
@@ -67,7 +91,7 @@ export function loadSettings(): AppSettings {
       for (const [k, v] of Object.entries(disk)) {
         if (allowed.has(k)) patch[k] = v
       }
-      Object.assign(base, patch)
+      Object.assign(base, patch, normalizeLocalSettings(patch, base))
     }
     if (existsSync(secretsFile())) {
       const raw = JSON.parse(readFileSync(secretsFile(), 'utf8')) as Record<string, unknown>
@@ -88,6 +112,7 @@ export function loadSettings(): AppSettings {
   }
   base.voiceInEnabled = effectiveVoiceIn(base.voiceInEnabled)
   base.voiceInWhisperModel = parseVoiceInWhisperModel(base.voiceInWhisperModel)
+  base.agentFileRoots = normalizeRoots(base.agentFileRoots, [app.getPath('userData')])
   return base
 }
 
@@ -114,6 +139,11 @@ export function toPublicSettings(settings: AppSettings): PublicSettings {
     apiBaseUrl: settings.apiBaseUrl,
     model: settings.model,
     temperature: settings.temperature,
+    localEnabled: settings.localEnabled,
+    localBackend: settings.localBackend,
+    localProfile: settings.localProfile,
+    localBaseUrl: settings.localBaseUrl,
+    localModel: settings.localModel,
     alwaysOnTop: settings.alwaysOnTop,
     clickThroughIdle: settings.clickThroughIdle,
     captionsEnabled: settings.captionsEnabled,
@@ -122,16 +152,53 @@ export function toPublicSettings(settings: AppSettings): PublicSettings {
     voiceInEnabled: effectiveVoiceIn(settings.voiceInEnabled),
     voiceInWhisperModel: parseVoiceInWhisperModel(settings.voiceInWhisperModel),
     voiceInReleased: VOICE_IN_RELEASED,
-    hasApiKey: settings.apiKey.trim().length > 0
+    hasApiKey: settings.apiKey.trim().length > 0,
+    agentToolsEnabled: settings.agentToolsEnabled === true,
+    agentFileRoots: [...settings.agentFileRoots]
   }
 }
 
 export function loadMemory(): OperatorMemory {
-  return readOrQuarantine(memoryFile(), parseMemoryJson, createMemory())
+  // Schema v2 upgrade (additive, pre-migration copy); corrupt files are still quarantined.
+  // Never throws: a failed upgrade write puts memory in degraded (RAM-only) mode instead of aborting startup.
+  return loadMemoryGuarded(memoryFile(), join(dir(), PRE_V2_BACKUP_NAME), memoryDiskState, (m) => console.error(m))
+}
+
+const memoryDiskState = newMemoryDiskState()
+
+/** 'backup-failed' | 'write-failed' | 'load-failed' when memory is RAM-only this session, else null. */
+export function memoryDegradedReason(): MemoryDegradedReason | null {
+  return memoryDiskState.degraded
+}
+
+function vectorCacheFile(): string {
+  return join(dir(), 'memory-vectors.json')
+}
+
+/** Off by default: no embedder is registered at runtime until the bundling decision (docs/memory-v2.md). */
+let memoryEmbedder: { embedder: Embedder; sig: ModelSignature } | null = null
+
+export function setMemoryEmbedder(next: { embedder: Embedder; sig: ModelSignature } | null): void {
+  memoryEmbedder = next
+}
+
+/** Bring memory-vectors.json in line with the saved memory (embed new texts, prune removed ones). */
+export async function refreshMemoryVectors(memory: OperatorMemory): Promise<void> {
+  if (!memoryEmbedder) return
+  const texts = itemsFromMemory(memory).map((i) => i.text)
+  const { cache } = await syncVectorCache(loadVectorCache(vectorCacheFile()), texts, memoryEmbedder.embedder, memoryEmbedder.sig)
+  saveVectorCache(vectorCacheFile(), cache)
 }
 
 export function saveMemory(memory: OperatorMemory): void {
-  writeFileAtomic(memoryFile(), serializeMemoryJson(memory))
+  // Degraded (RAM-only) mode: never overwrite a memory.json that could not be upgraded safely.
+  if (memoryDiskState.degraded) return
+  writeFileAtomic(memoryFile(), serializeMemoryJson(memory), PRIVATE_FILE_MODE)
+  if (memoryEmbedder) {
+    refreshMemoryVectors(memory).catch((error: unknown) => {
+      console.error('Ordis memory vector refresh missed:', error instanceof Error ? error.message : String(error))
+    })
+  }
 }
 
 function parseTaskDisk(raw: unknown): HabitatTask[] {
@@ -145,9 +212,32 @@ function parseTaskDisk(raw: unknown): HabitatTask[] {
 }
 
 export function loadTasks(): HabitatTask[] {
-  return readOrQuarantine(tasksFile(), (raw) => parseTaskDisk(JSON.parse(raw) as unknown), [])
+  const tasks = readOrQuarantine(tasksFile(), (raw) => parseTaskDisk(JSON.parse(raw) as unknown), [])
+  // tasks.json was 0644 before; tighten an existing file (and any corrupt sidecar) to 0600.
+  ensurePrivateFileAndSidecars(tasksFile())
+  return tasks
 }
 
 export function saveTasks(tasks: HabitatTask[]): void {
-  writeFileAtomic(tasksFile(), JSON.stringify(tasks, null, 2))
+  writeFileAtomic(tasksFile(), JSON.stringify(tasks, null, 2), PRIVATE_FILE_MODE)
+}
+
+export function loadHistory(): ChatMessage[] {
+  return loadHistoryFile(historyFile())
+}
+
+export function saveHistory(history: readonly ChatMessage[]): void {
+  saveHistoryFile(historyFile(), history)
+}
+
+export function clearHistory(): void {
+  clearHistoryFile(historyFile())
+}
+
+export function loadProposals(): MemoryProposal[] {
+  return loadProposalsFile(proposalsFile())
+}
+
+export function saveProposals(pending: readonly MemoryProposal[]): void {
+  saveProposalsFile(proposalsFile(), pending)
 }

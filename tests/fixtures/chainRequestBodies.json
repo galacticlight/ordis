@@ -1,0 +1,7 @@
+{
+  "sourceCommit": "8f28e317df19bc2873e112b33e282357433acab6",
+  "note": "Raw application/json POST bodies from streamWithFallback (no stream option, and with streamChatCompletion). Compared as exact strings; do not pretty-print or key-sort. Relative to the 8f28e31 fixture, the only intentional change is the added max_tokens field (chat cap 512).",
+  "local": "{\"chat_template_kwargs\":{\"enable_thinking\":false},\"model\":\"tiny-local\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}],\"temperature\":0.5,\"max_tokens\":512}",
+  "harbor": "{\"model\":\"grok-4.6\",\"stream\":true,\"messages\":[{\"role\":\"system\",\"content\":\"sys\"},{\"role\":\"user\",\"content\":\"hello\"}],\"temperature\":0.85,\"reasoning_effort\":\"low\",\"max_tokens\":512}",
+  "updatedFor": "max_tokens cap (512 chat)"
+}

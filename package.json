@@ -22,6 +22,7 @@
     "test:watch": "vitest",
     "lint": "eslint . --ext .ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
+    "bench:first-token": "node scripts/benchFirstToken.mjs",
     "voice:latency": "vite-node scripts/voice-latency/harness.ts --",
     "voice:synthetic-fixtures": "vite-node scripts/voice-latency/make-synthetic-fixtures.ts --"
   },

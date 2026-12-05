@@ -13,7 +13,10 @@ const preset = document.getElementById('preset') as HTMLSelectElement
 const alwaysOnTop = document.getElementById('alwaysOnTop') as HTMLInputElement
 const clickThroughIdle = document.getElementById('clickThroughIdle') as HTMLInputElement
 const captionsEnabled = document.getElementById('captionsEnabled') as HTMLInputElement
+const agentToolsEnabled = document.getElementById('agentToolsEnabled') as HTMLInputElement
 const voiceOutEnabled = document.getElementById('voiceOutEnabled') as HTMLInputElement
+const rootsList = document.getElementById('roots') as HTMLDivElement
+const addRootBtn = document.getElementById('addRoot') as HTMLButtonElement
 const voiceInSection = document.getElementById('voiceInSection') as HTMLDivElement
 const voiceInEnabled = document.getElementById('voiceInEnabled') as HTMLInputElement
 const voiceInWhisperModel = document.getElementById('voiceInWhisperModel') as HTMLSelectElement
@@ -22,6 +25,70 @@ const note = document.getElementById('note') as HTMLParagraphElement
 const saveBtn = document.getElementById('save') as HTMLButtonElement
 const testBtn = document.getElementById('test') as HTMLButtonElement
 const clearKeyBtn = document.getElementById('clearKey') as HTMLButtonElement
+const clearHistoryBtn = document.getElementById('clearHistory') as HTMLButtonElement
+const proposalsList = document.getElementById('proposals') as HTMLUListElement
+const proposalsEmpty = document.getElementById('proposals-empty') as HTMLParagraphElement
+
+type Proposal = Awaited<ReturnType<typeof window.ordis.listProposals>>[number]
+
+function proposalLabel(p: Proposal): string {
+  if (p.kind === 'like') return `Likes ${p.text}`
+  if (p.kind === 'dislike') return `Dislikes ${p.text}`
+  if (p.kind === 'fact') return `${p.key}: ${p.text}`
+  return p.text
+}
+
+function renderProposals(list: Proposal[]): void {
+  proposalsList.replaceChildren(
+    ...list.map((p) => {
+      const li = document.createElement('li')
+      const label = document.createElement('span')
+      label.textContent = proposalLabel(p)
+      const log = document.createElement('button')
+      log.type = 'button'
+      log.textContent = 'Log'
+      log.addEventListener('click', async () => renderProposals(await window.ordis.confirmProposal(p.id)))
+      const discard = document.createElement('button')
+      discard.type = 'button'
+      discard.className = 'ghost'
+      discard.textContent = 'Discard'
+      discard.addEventListener('click', async () => renderProposals(await window.ordis.rejectProposal(p.id)))
+      li.append(label, log, discard)
+      return li
+    })
+  )
+  proposalsEmpty.hidden = list.length > 0
+}
+
+async function refreshProposals(): Promise<void> {
+  renderProposals(await window.ordis.listProposals())
+}
+
+window.addEventListener('focus', () => void refreshProposals())
+
+function renderRoots(settings: PublicSettings): void {
+  rootsList.replaceChildren()
+  for (const root of settings.agentFileRoots) {
+    const row = document.createElement('div')
+    row.className = 'row'
+    const label = document.createElement('p')
+    label.className = 'hint'
+    label.textContent = root // textContent: a folder name is never parsed as HTML
+    const remove = document.createElement('button')
+    remove.type = 'button'
+    remove.className = 'ghost'
+    remove.textContent = 'Remove'
+    remove.addEventListener('click', async () => {
+      renderRoots(await window.ordis.removeAgentRoot(root))
+    })
+    row.append(label, remove)
+    rootsList.append(row)
+  }
+}
+
+addRootBtn.addEventListener('click', async () => {
+  renderRoots(await window.ordis.addAgentRoot())
+})
 
 for (const id of WHISPER_MODEL_IDS) {
   const opt = document.createElement('option')
@@ -76,6 +143,8 @@ async function load(): Promise<void> {
   clickThroughIdle.checked = s.clickThroughIdle
   captionsEnabled.checked = s.captionsEnabled
   voiceOutEnabled.checked = s.voiceOutEnabled
+  agentToolsEnabled.checked = s.agentToolsEnabled
+  renderRoots(s)
   // G6: the push-to-talk controls only appear once the Operator releases voice-in.
   voiceInSection.hidden = !s.voiceInReleased
   voiceInEnabled.checked = s.voiceInEnabled
@@ -93,6 +162,7 @@ saveBtn.addEventListener('click', async () => {
     clickThroughIdle: clickThroughIdle.checked,
     captionsEnabled: captionsEnabled.checked,
     voiceOutEnabled: voiceOutEnabled.checked,
+    agentToolsEnabled: agentToolsEnabled.checked,
     voiceInEnabled: voiceInEnabled.checked,
     voiceInWhisperModel: voiceInWhisperModel.value as VoiceInWhisperModel
   }
@@ -125,6 +195,18 @@ clearKeyBtn.addEventListener('click', async () => {
   }
 })
 
+clearHistoryBtn.addEventListener('click', async () => {
+  if (!window.confirm('Clear the saved conversation history? Operator notes are kept.')) return
+  try {
+    const result = await window.ordis.clearHistory()
+    note.textContent = result.ok
+      ? 'Conversation history cleared. Operator notes kept.'
+      : 'Could not clear conversation history.'
+  } catch (error) {
+    note.textContent = error instanceof Error ? error.message : 'Could not clear conversation history.'
+  }
+})
+
 testBtn.addEventListener('click', async () => {
   note.textContent = 'Consulting the vocalizer…'
   const result = await window.ordis.testConnection()
@@ -134,3 +216,11 @@ testBtn.addEventListener('click', async () => {
 })
 
 void load()
+void refreshProposals()
+void window.ordis.memoryStatus().then(({ degraded }) => {
+  if (!degraded) return
+  const el = document.getElementById('memory-status') as HTMLParagraphElement
+  el.textContent =
+    'Memory is read-only this session: Ordis could not safely upgrade memory.json, so new memories will not be saved until the next start. Your existing file is untouched.'
+  el.hidden = false
+})

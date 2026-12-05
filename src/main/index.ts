@@ -1,5 +1,6 @@
-import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeImage, powerMonitor, session, systemPreferences, Tray, screen, shell, type NativeImage, type Session } from 'electron'
-import { existsSync } from 'node:fs'
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, powerMonitor, session, systemPreferences, Tray, screen, shell, type NativeImage, type Session } from 'electron'
+import { randomUUID } from 'node:crypto'
+import { existsSync, realpathSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { AppSettings, ChatMessage, PublicSettings } from '../shared/types'
@@ -7,9 +8,41 @@ import { DEFAULT_MEMORY, DEFAULT_SETTINGS, OVERLAY_REASONING_EFFORT, type Operat
 import { canonicalReply, composeMessages, greeting, LiveCaptionGuard, newMessage, offlineReply, streamText } from '../shared/personality/engine'
 import { loadPersonalityPack } from '../shared/personality/pack'
 import { guardOutgoing } from '../shared/personality/traps'
-import { ingestOperatorUtterance } from '../shared/memory/operatorMemory'
-import { health, streamChatCompletion, LlmError } from '../shared/llm/provider'
-import { loadMemory, loadSettings, loadTasks, saveMemory, saveSettings, saveTasks, toPublicSettings } from './store'
+import {
+  addProposals,
+  confirmProposal,
+  handleProposalTurn,
+  proposalPrompt,
+  proposalsFromUtterance,
+  rejectProposal,
+  type MemoryProposal
+} from '../shared/memory/proposals'
+import { health, LlmError } from '../shared/llm/provider'
+import { HARBOR_UNLINKED, streamWithFallback, type ChainEvent, type ProviderTier } from '../shared/llm/chain'
+import { normalizeLocalSettings, probeLocal, resolveLocalBaseUrl } from '../shared/llm/localEndpoint'
+import { createConfirmBroker } from '../shared/agent/confirmBroker'
+import { CONFIRM_TIMEOUT_MS } from '../shared/agent/confirmUi'
+import { createFileTools } from './fileTools'
+import { MAX_ROOTS, rejectRoot } from './fileSandbox'
+import { buildToolRegistry, selectChatMode } from '../shared/agent/toolset'
+import { runAgentTurn } from '../shared/agent/turn'
+import {
+  clearHistory,
+  loadHistory,
+  loadMemory,
+  memoryDegradedReason,
+  loadProposals,
+  loadSettings,
+  loadTasks,
+  saveHistory,
+  saveMemory,
+  saveProposals,
+  saveSettings,
+  saveTasks,
+  toPublicSettings
+} from './store'
+import { isSenderWindow } from './ipcSender'
+import { capHistory } from '../shared/memory/chatHistory'
 import { PlaintextKeyRefused } from '../shared/secrets'
 import { cancelTtsQueue, enqueueSynthesize, primePackagedEspeakEnv, ttsAvailable } from './tts'
 import { applyLiveDelta, SpeechChunker, splitSentences } from '../shared/voice/sentences'
@@ -35,6 +68,7 @@ let tray: Tray | null = null
 let settings: AppSettings = { ...DEFAULT_SETTINGS }
 let memory: OperatorMemory = { ...DEFAULT_MEMORY, likes: [], dislikes: [], notes: [], facts: {} }
 let history: ChatMessage[] = []
+let pendingProposals: MemoryProposal[] = []
 let abort: AbortController | null = null
 let interactive = false
 let hitHover = false
@@ -96,6 +130,19 @@ const habitatClock = createTaskClock({
     setInteractive(true, { skipGreeting: true })
     captionAndSpeak(formatFireLine(task))
   }
+})
+
+// G2 confirmation broker: the renderer can only answer a prompt main issued (`agent:confirm`), default deny.
+const confirmBroker = createConfirmBroker({
+  send: (prompt) => {
+    if (!overlay || overlay.isDestroyed()) throw new Error('overlay unavailable')
+    setInteractive(true, { skipGreeting: true })
+    sendOverlay('ordis:confirm', prompt)
+  },
+  dismiss: () => sendOverlay('ordis:confirm', null),
+  newId: () => randomUUID(),
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (id) => clearTimeout(id as ReturnType<typeof setTimeout>)
 })
 
 let habitatPinned = false
@@ -234,10 +281,26 @@ function stopCursorPoll(): void {
   cursorPoll = null
 }
 
+/** Clear in-memory chat history and history.json (atomic write). Operator memory is untouched. */
+function clearConversationHistory(): void {
+  history = []
+  clearHistory()
+}
+
+function newProposalId(): string {
+  return `prop-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`
+}
+
+function setPendingProposals(next: MemoryProposal[]): void {
+  pendingProposals = next
+  saveProposals(pendingProposals)
+}
+
 function persist(): void {
   saveSettings(settings)
   saveMemory(memory)
   saveTasks(habitatClock.snapshot())
+  saveHistory(history)
 }
 
 function speechGateOpen(): boolean {
@@ -363,6 +426,7 @@ function createOverlay(): BrowserWindow {
   })
   loadPage(win, 'index')
   win.once('ready-to-show', () => win.showInactive())
+  win.on('closed', () => confirmBroker.denyAll())
   return win
 }
 
@@ -407,6 +471,7 @@ async function runChat(text: string): Promise<void> {
   }
   abort?.abort()
   abort = new AbortController()
+  confirmBroker.denyAll()
   cancelSpeech()
   sendOverlay('ordis:status', 'thinking')
   const canned = canonicalReply(trimmed)
@@ -417,7 +482,25 @@ async function runChat(text: string): Promise<void> {
     for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
     speak(full)
     history.push(newMessage('ordis', full))
-    if (history.length > 40) history = history.slice(-40)
+    history = capHistory(history)
+    persist()
+    sendOverlay('ordis:status', 'idle')
+    return
+  }
+  const proposalTurn = handleProposalTurn(trimmed, { memory, pending: pendingProposals })
+  if (proposalTurn.handled) {
+    if (proposalTurn.memoryChanged) {
+      memory = proposalTurn.memory
+      saveMemory(memory)
+    }
+    setPendingProposals(proposalTurn.pending)
+    history.push(newMessage('operator', trimmed))
+    const full = guardOutgoing(proposalTurn.reply)
+    sendOverlay('ordis:status', 'speaking')
+    for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
+    speak(full)
+    history.push(newMessage('ordis', full))
+    history = capHistory(history)
     persist()
     sendOverlay('ordis:status', 'idle')
     return
@@ -440,46 +523,104 @@ async function runChat(text: string): Promise<void> {
       if (!settings.voiceOutEnabled) cancelSpeech()
       sendOverlay('ordis:settings', toPublicSettings(settings))
     }
-    history.push(newMessage('operator', trimmed))
+    if (habitat.clearHistory) clearConversationHistory()
+    else history.push(newMessage('operator', trimmed))
     const full = guardOutgoing(habitat.reply)
     sendOverlay('ordis:status', 'speaking')
     for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
     speak(full)
-    history.push(newMessage('ordis', full))
-    if (history.length > 40) history = history.slice(-40)
+    if (!habitat.clearHistory) history.push(newMessage('ordis', full))
+    history = capHistory(history)
     persist()
     sendOverlay('ordis:status', 'idle')
     return
   }
-  memory = ingestOperatorUtterance(memory, trimmed)
-  saveMemory(memory)
+  // Implicit statements ("I like jazz") become pending proposals; memory.json changes only on confirm.
+  const freshProposals = proposalsFromUtterance(memory, trimmed, Date.now(), newProposalId)
+  if (freshProposals.length > 0) setPendingProposals(addProposals(pendingProposals, freshProposals, memory))
   history.push(newMessage('operator', trimmed))
   const config = { apiKey: settings.apiKey, apiBaseUrl: settings.apiBaseUrl }
   let full = ''
+  const speakCanned = (text: string): void => {
+    full = guardOutgoing(text)
+    sendOverlay('ordis:status', 'speaking')
+    for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
+    speak(full)
+  }
   try {
-    if (!settings.apiKey.trim() || !settings.apiBaseUrl.trim()) {
-      full = guardOutgoing(offlineReply(trimmed, config))
-      sendOverlay('ordis:status', 'speaking')
-      for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
-      speak(full)
-    } else {
-      sendOverlay('ordis:status', 'speaking')
-      const messages = composeMessages(memory, history.slice(0, -1), trimmed)
-      const live = new LiveCaptionGuard()
-      const prefix = { value: '' }
-      const chunker = new SpeechChunker()
-      for await (const token of streamChatCompletion({
+    const messages = composeMessages(memory, history.slice(0, -1), trimmed)
+    const live = new LiveCaptionGuard()
+    const prefix = { value: '' }
+    const chunker = new SpeechChunker()
+    let tier: ProviderTier | null = null
+    let harborFault: string | null = null
+    const chainConfig = {
+      local: {
+        enabled: settings.localEnabled,
+        backend: settings.localBackend,
+        profile: settings.localProfile,
+        baseUrl: settings.localBaseUrl,
+        model: settings.localModel
+      },
+      harbor: {
         apiBaseUrl: settings.apiBaseUrl,
         apiKey: settings.apiKey,
         model: settings.model,
-        temperature: settings.temperature,
-        reasoningEffort: OVERLAY_REASONING_EFFORT,
+        reasoningEffort: OVERLAY_REASONING_EFFORT
+      },
+      temperature: settings.temperature,
+      signal: abort.signal
+    }
+    const onChainEvent = (event: Extract<ChainEvent, { type: 'tier' | 'firstToken' }>): void => {
+      if (event.type === 'tier') {
+        tier = event.tier
+        harborFault = event.skipped.find((skip) => skip.tier === 'harbor' && skip.reason !== HARBOR_UNLINKED)?.reason ?? null
+        if (event.tier !== 'offline') sendOverlay('ordis:status', 'speaking')
+        return
+      }
+      // Local-only console mark for latency work (G1/R6); never sent off the machine.
+      console.info(`[ordis] first token via ${event.tier}: ${event.msFromRequest} ms from request, ${event.msFromTurn} ms from turn`)
+    }
+    if (selectChatMode(settings) === 'agent') {
+      // G2: agentToolsEnabled (default off). Tier choice and failure-before-output fallback are the chain's; no second fallback here.
+      await runAgentTurn({
+        chain: chainConfig,
         messages,
-        signal: abort.signal
-      })) {
-        for (const chunk of live.push(token)) sendOverlay('ordis:chunk', chunk)
+        // File tools exist only if the provider is loopback AND roots exist (buildToolRegistry + createFileTools).
+        buildRegistry: (provider) =>
+          buildToolRegistry({
+            snapshot: () => habitatClock.snapshot(),
+            now: () => Date.now(),
+            provider,
+            fileTools: createFileTools({ roots: settings.agentFileRoots })
+          }),
+        confirm: ({ toolName, summary }) => confirmBroker.request(toolName, summary, CONFIRM_TIMEOUT_MS),
+        onChainEvent,
+        onText: (text) => {
+          for (const chunk of live.push(text)) sendOverlay('ordis:chunk', chunk)
+          speakLiveDelta(live.text, prefix, chunker)
+        },
+        onToolStatus: (line) => sendOverlay('ordis:chunk', { type: 'status', value: line })
+      })
+    } else {
+      for await (const event of streamWithFallback({ ...chainConfig, messages })) {
+        if (event.type === 'tier' || event.type === 'firstToken') {
+          onChainEvent(event)
+          continue
+        }
+        if (event.type !== 'token') continue // tool_calls belong to an injected tools stream, not the plain caption path
+        for (const chunk of live.push(event.value)) sendOverlay('ordis:chunk', chunk)
         speakLiveDelta(live.text, prefix, chunker)
       }
+    }
+    if (tier === 'offline') {
+      // Keep the pre-G1 wording when a linked Harbor failed; unlinked stays a plain precept.
+      speakCanned(
+        harborFault
+          ? `Operator, the live link failed (${harborFault}). ${offlineReply(trimmed, config)}`
+          : offlineReply(trimmed, config)
+      )
+    } else {
       for (const chunk of live.finish()) sendOverlay('ordis:chunk', chunk)
       speakLiveDelta(live.text, prefix, chunker)
       speakLiveEnd(chunker)
@@ -488,15 +629,13 @@ async function runChat(text: string): Promise<void> {
   } catch (error) {
     if (abort.signal.aborted) return
     const message = error instanceof LlmError ? error.message : error instanceof Error ? error.message : 'Vocalizer fault'
-    full = guardOutgoing(`Operator, the live link failed (${message}). ${offlineReply(trimmed, config)}`)
-    sendOverlay('ordis:status', 'speaking')
-    for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
-    speak(full)
+    speakCanned(`Operator, the live link failed (${message}). ${offlineReply(trimmed, config)}`)
   }
   history.push(newMessage('ordis', full))
-  if (history.length > 40) history = history.slice(-40)
+  history = capHistory(history)
   persist()
   sendOverlay('ordis:status', 'idle')
+  if (freshProposals.length > 0) captionAndSpeak(proposalPrompt(freshProposals))
 }
 
 function trayIcon(): NativeImage {
@@ -521,11 +660,13 @@ function registerIpc(): void {
     if (typeof patch.apiBaseUrl === 'string') next.apiBaseUrl = patch.apiBaseUrl.trim()
     if (typeof patch.model === 'string') next.model = patch.model.trim()
     if (typeof patch.temperature === 'number') next.temperature = patch.temperature
+    Object.assign(next, normalizeLocalSettings(patch, next))
     if (typeof patch.alwaysOnTop === 'boolean') next.alwaysOnTop = patch.alwaysOnTop
     if (typeof patch.clickThroughIdle === 'boolean') next.clickThroughIdle = patch.clickThroughIdle
     if (typeof patch.captionsEnabled === 'boolean') next.captionsEnabled = patch.captionsEnabled
     if (typeof patch.chatterFrequency === 'number') next.chatterFrequency = patch.chatterFrequency
     if (typeof patch.voiceOutEnabled === 'boolean') next.voiceOutEnabled = patch.voiceOutEnabled
+    if (typeof patch.agentToolsEnabled === 'boolean') next.agentToolsEnabled = patch.agentToolsEnabled
     // G6 release gate: stays false while VOICE_IN_RELEASED is false (src/shared/voice/policy.ts).
     next.voiceInEnabled = effectiveVoiceIn(typeof patch.voiceInEnabled === 'boolean' ? patch.voiceInEnabled : next.voiceInEnabled)
     if (patch.voiceInWhisperModel !== undefined) {
@@ -553,9 +694,76 @@ function registerIpc(): void {
     sendOverlay('ordis:captions', settings.captionsEnabled)
     return toPublicSettings(settings)
   })
+  // history:clear, proposals:* and memory:status are Settings-window controls: same sender rule as fromOverlay.
+  const fromSettings = (sender: Electron.WebContents): boolean => isSenderWindow(sender, settingsWin)
+  ipcMain.handle('history:clear', (e): { ok: boolean } => {
+    if (!fromSettings(e.sender)) return { ok: false }
+    clearConversationHistory()
+    return { ok: true }
+  })
+  ipcMain.handle('memory:status', (e): { degraded: string | null } => ({
+    degraded: fromSettings(e.sender) ? memoryDegradedReason() : null
+  }))
+  ipcMain.handle('proposals:list', (e): MemoryProposal[] => (fromSettings(e.sender) ? pendingProposals : []))
+  ipcMain.handle('proposals:confirm', (e, id: string): MemoryProposal[] => {
+    if (!fromSettings(e.sender)) return []
+    const result = confirmProposal({ memory, pending: pendingProposals }, String(id))
+    if (result.applied) {
+      memory = result.memory
+      saveMemory(memory)
+    }
+    setPendingProposals(result.pending)
+    return pendingProposals
+  })
+  ipcMain.handle('proposals:reject', (e, id: string): MemoryProposal[] => {
+    if (!fromSettings(e.sender)) return []
+    setPendingProposals(rejectProposal(pendingProposals, String(id)))
+    return pendingProposals
+  })
   ipcMain.handle('settings:test', async () => {
+    if (!settings.apiKey.trim() && settings.localEnabled) {
+      const local = await probeLocal(resolveLocalBaseUrl(settings.localBackend, settings.localBaseUrl))
+      if (local.ok) return { ok: true }
+    }
     if (!settings.apiKey.trim()) return { ok: false, error: 'No key stored. Ordis will speak from local precepts.' }
     return health(settings.apiBaseUrl, settings.apiKey)
+  })
+  ipcMain.handle('agent:confirm', (event, confirmId: unknown, approved: unknown): boolean => {
+    // Only the overlay window may answer, and only a pending id that main issued (see confirmBroker).
+    if (!overlay || overlay.isDestroyed() || event.sender !== overlay.webContents) return false
+    return confirmBroker.resolve(confirmId as string, approved === true)
+  })
+  // G3 roots: chosen only through this main-process dialog, only from the Settings window; the model and the
+  // renderer never supply a path. `settings:save` deliberately ignores agentFileRoots.
+  ipcMain.handle('agent:add-root', async (event): Promise<PublicSettings> => {
+    if (!settingsWin || settingsWin.isDestroyed() || event.sender !== settingsWin.webContents) return toPublicSettings(settings)
+    const picked = await dialog.showOpenDialog(settingsWin, {
+      title: 'Share a folder with Ordis (read-only, local model only)',
+      properties: ['openDirectory']
+    })
+    const choice = picked.canceled ? undefined : picked.filePaths[0]
+    if (!choice) return toPublicSettings(settings)
+    try {
+      const real = realpathSync(choice)
+      if (!statSync(real).isDirectory()) return toPublicSettings(settings)
+      const reason = rejectRoot(real, [app.getPath('userData')])
+      if (reason || settings.agentFileRoots.includes(real) || settings.agentFileRoots.length >= MAX_ROOTS) {
+        return toPublicSettings(settings)
+      }
+      settings = { ...settings, agentFileRoots: [...settings.agentFileRoots, real] }
+      persist()
+    } catch {
+      // unreadable choice: keep the list as is
+    }
+    return toPublicSettings(settings)
+  })
+  ipcMain.handle('agent:remove-root', (event, root: unknown): PublicSettings => {
+    if (!settingsWin || settingsWin.isDestroyed() || event.sender !== settingsWin.webContents) return toPublicSettings(settings)
+    if (typeof root === 'string' && settings.agentFileRoots.includes(root)) {
+      settings = { ...settings, agentFileRoots: settings.agentFileRoots.filter((r) => r !== root) }
+      persist()
+    }
+    return toPublicSettings(settings)
   })
   ipcMain.handle('chat:send', async (_e, text: string) => {
     await runChat(String(text ?? ''))
@@ -614,7 +822,9 @@ if (!gotLock) {
     loadPersonalityPack(personalityDir())
     settings = loadSettings()
     memory = loadMemory()
-    setKokoroCache(join(app.getPath('userData'), 'kokoro'))
+    history = loadHistory()
+    pendingProposals = loadProposals()
+    setKokoroCache(join(app.getPath('userData'), 'kokoro'), { appVersion: app.getVersion() })
     primePackagedEspeakEnv()
     warmupKokoro()
     registerIpc()
@@ -645,6 +855,7 @@ if (!gotLock) {
   })
 
   app.on('before-quit', () => {
+    confirmBroker.denyAll()
     stopCursorPoll()
     habitatClock.stop()
     persist()
