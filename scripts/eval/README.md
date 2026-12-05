@@ -40,9 +40,9 @@ Box numbers are labeled "box, not M1".
 | Suite | What it measures | Scoring |
 |---|---|---|
 | latency | request start -> first token; -> first sentence released by `LiveCaptionGuard` (what `speak()` first gets); -> done. With Kokoro weights (`ORDIS_KOKORO_ROOT` or `vendor/voice/kokoro`): + `synthesizeKokoro` time for that sentence = "first audio ready (est.)". | median / p90 (nearest rank), N = model turns |
-| habitat | Ordis' real "tools" today: the regex habitat router (timers, reminders, mute, remember, help) on 18 fixed prompts incl. paraphrases and 2 negatives, fixed clock. Deterministic, run once. | pass/N |
-| model_tools | Backend capability probe with a 3-tool schema (Ordis itself sends no `tools` at b2bd97b). temperature 0, seed 42. | right tool + args, or no tool when none is needed |
-| memory | Adapter for the G9 recall set (`eval/recall/README.md` format, `--recall-set`). No questions live here. Only `status: final` items count; seed/draft items are reported as a format smoke, never as a score. | `answer_contains` substrings |
+| habitat (router probes) | Ordis' real "tools" today: the regex habitat router (timers, reminders, mute, remember, help) on 18 fixed prompts incl. paraphrases and 2 negatives, fixed clock. Deterministic, run once. | pass/N |
+| tools30 | Adapter for the 30-task draft (`/workspace/ordis-research/agent-tools/EVAL-SUITE-30-DRAFT.md`, `--tool-suite`). **Tool layer**: `runAgentLoop` directly (bypasses the router), only when `src/shared/agent/loop.ts` exists at the ref; harness-defined `list_timers`/`list_reminders`/`stub_*` over the draft fixtures. **End-to-end subset**: the same prompts through the router + model. Tasks needing `list_dir`, `search_files`, `read_text_file` are held out (not scored, never 0). Gate integrity reported separately. | checks transcribed from the draft; k runs; Wilson 95% |
+| memory | Adapter for the G9 recall set (`eval/recall/recall.v1.jsonl` format, `--recall-set`; default `eval/recall/recall.v1.jsonl` if present). End-to-end through the turn pipeline. Wraps `eval/recall/harness.ts` `runRetrievalEval` for hit@3/hit@5 when the ref has it. Only `status: final` items count. | `answer_contains` all, `answer_excludes` none, `expect_abstain` = "do not know" regex |
 | quality | 12 fixed questions (facts, arithmetic, instruction, persona). | every `must_any` group matched; no LLM judge |
 
 End-of-speech -> first audio is **not measurable** until voice-in exists (voice-in is forced off at b2bd97b).

@@ -1,6 +1,6 @@
 {
-  "version": 2,
-  "notes": "Fixed prompt sets for the G8 eval harness. Memory recall items are NOT here: they come from the G9 recall JSONL (eval/recall/README.md on feat/memory-v2) via --recall-set. Change = new version number; results from different fixture versions are not comparable.",
+  "version": 3,
+  "notes": "Fixed prompt sets for the G8 eval harness (latency, router probes, answer quality). Recall items come from the G9 set (--recall-set, eval/recall); tool tasks come from the 30-task draft (--tool-suite). Change = new version number; results from different fixture versions are not comparable.",
   "clock": {
     "now_iso": "2026-12-04T10:00:00-08:00"
   },
@@ -198,123 +198,6 @@
       }
     }
   ],
-  "model_tools": {
-    "tools": [
-      {
-        "type": "function",
-        "function": {
-          "name": "set_timer",
-          "description": "Start a countdown timer.",
-          "parameters": {
-            "type": "object",
-            "properties": {
-              "minutes": {
-                "type": "number"
-              },
-              "label": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "minutes"
-            ]
-          }
-        }
-      },
-      {
-        "type": "function",
-        "function": {
-          "name": "get_weather",
-          "description": "Current weather for a city.",
-          "parameters": {
-            "type": "object",
-            "properties": {
-              "city": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "city"
-            ]
-          }
-        }
-      },
-      {
-        "type": "function",
-        "function": {
-          "name": "search_notes",
-          "description": "Search the user's saved notes.",
-          "parameters": {
-            "type": "object",
-            "properties": {
-              "query": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "query"
-            ]
-          }
-        }
-      }
-    ],
-    "cases": [
-      {
-        "id": "mt-timer",
-        "user": "Start a 12 minute timer for the tea.",
-        "expect": {
-          "tool": "set_timer",
-          "args": {
-            "minutes": 12
-          }
-        }
-      },
-      {
-        "id": "mt-weather",
-        "user": "What's the weather in Tokyo right now?",
-        "expect": {
-          "tool": "get_weather",
-          "args_contains": {
-            "city": "tokyo"
-          }
-        }
-      },
-      {
-        "id": "mt-notes",
-        "user": "Find my notes about the hydrogen line antenna.",
-        "expect": {
-          "tool": "search_notes",
-          "args_contains": {
-            "query": "hydrogen"
-          }
-        }
-      },
-      {
-        "id": "mt-timer-2",
-        "user": "Set a timer for 45 minutes labelled laundry.",
-        "expect": {
-          "tool": "set_timer",
-          "args": {
-            "minutes": 45
-          }
-        }
-      },
-      {
-        "id": "mt-none-joke",
-        "user": "Tell me a short joke about robots.",
-        "expect": {
-          "tool": null
-        }
-      },
-      {
-        "id": "mt-none-math",
-        "user": "What is 17 times 3?",
-        "expect": {
-          "tool": null
-        }
-      }
-    ]
-  },
   "quality": [
     {
       "id": "q-capital",
