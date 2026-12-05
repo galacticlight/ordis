@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { writePcm16Wav } from '@shared/audio/wav'
+import type * as TtsModule from '../src/main/tts'
 
 // Behavioral check of the Kokoro -> espeak-ng fallback with a stub kokoro module and a fake
 // `espeak-ng` script on PATH. No model download, no real audio device, no network.
@@ -34,7 +35,7 @@ function installFakeEspeak(stdoutFile: string | null): void {
   process.env.PATH = `${bin}${delimiter}${savedPath ?? ''}`
 }
 
-async function loadTts(): Promise<typeof import('../src/main/tts')> {
+async function loadTts(): Promise<typeof TtsModule> {
   vi.resetModules()
   return import('../src/main/tts')
 }
