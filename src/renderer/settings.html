@@ -50,6 +50,10 @@
         <input id="captionsEnabled" type="checkbox" checked />
         Captions
       </label>
+      <label class="check"><input id="agentToolsEnabled" type="checkbox" /> Tools: let Ordis look up timers and reminders (read-only)</label>
+      <p class="hint">Shared folders (read-only; offered only to a local model, never to Harbor; none by default):</p>
+      <div id="roots"></div>
+      <div class="row"><button type="button" id="addRoot" class="ghost">Add folder…</button></div>
       <label class="check"><input id="voiceOutEnabled" type="checkbox" checked /> Steward TTS (uncheck to mute)</label>
       <div id="voiceInSection" hidden>
         <label class="check" id="voiceInRow">

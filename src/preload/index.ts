@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { PublicSettings, StreamChunk } from '../shared/types'
+import type { ConfirmPrompt } from '../shared/agent/confirmBroker'
 
 export interface OrdisBridge {
   getSettings: () => Promise<PublicSettings>
@@ -17,6 +18,14 @@ export interface OrdisBridge {
   onInteractive: (cb: (next: boolean) => void) => () => void
   onCaptions: (cb: (enabled: boolean) => void) => () => void
   onSettings: (cb: (settings: PublicSettings) => void) => () => void
+  /** G2 confirm prompt: a pending request, or null to clear it. */
+  onConfirm: (cb: (prompt: ConfirmPrompt | null) => void) => () => void
+  /** Opens the folder dialog in main (Settings window only) and returns the updated settings. */
+  addAgentRoot: () => Promise<PublicSettings>
+  /** Removes an already-shared folder (exact match only). */
+  removeAgentRoot: (root: string) => Promise<PublicSettings>
+  /** Answer the pending prompt. Main ignores any id it did not issue. */
+  respondConfirm: (confirmId: string, approved: boolean) => Promise<void>
   onVoice: (cb: (payload: { sampleRate: number; pcm: Uint8Array; speakers?: boolean }) => void) => () => void
   /** G6 push-to-talk. Main refuses all of these unless voice-in is released and enabled. */
   pttStart: () => Promise<boolean>
@@ -48,6 +57,10 @@ const bridge: OrdisBridge = {
   onInteractive: (cb) => subscribe('ordis:interactive', cb),
   onCaptions: (cb) => subscribe('ordis:captions', cb),
   onSettings: (cb) => subscribe('ordis:settings', cb),
+  onConfirm: (cb) => subscribe('ordis:confirm', cb),
+  addAgentRoot: () => ipcRenderer.invoke('agent:add-root'),
+  removeAgentRoot: (root) => ipcRenderer.invoke('agent:remove-root', root),
+  respondConfirm: (confirmId, approved) => ipcRenderer.invoke('agent:confirm', confirmId, approved === true),
   onVoice: (cb) => subscribe('ordis:voice', cb),
   pttStart: () => ipcRenderer.invoke('voice:ptt-start'),
   pttChunk: (pcm16k) => ipcRenderer.send('voice:ptt-chunk', pcm16k),

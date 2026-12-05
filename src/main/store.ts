@@ -11,6 +11,7 @@ import {
   type PublicSettings
 } from '../shared/types'
 import { localSettingsFromEnv, normalizeLocalSettings } from '../shared/llm/localEndpoint'
+import { normalizeRoots } from './fileSandbox'
 import { createMemory, parseMemoryJson, serializeMemoryJson } from '../shared/memory/operatorMemory'
 import { normalizeTasks, type HabitatTask } from '../shared/habitat/tasks'
 import { effectiveVoiceIn, VOICE_IN_RELEASED } from '../shared/voice/policy'
@@ -90,6 +91,7 @@ export function loadSettings(): AppSettings {
   }
   base.voiceInEnabled = effectiveVoiceIn(base.voiceInEnabled)
   base.voiceInWhisperModel = parseVoiceInWhisperModel(base.voiceInWhisperModel)
+  base.agentFileRoots = normalizeRoots(base.agentFileRoots, [app.getPath('userData')])
   return base
 }
 
@@ -129,7 +131,9 @@ export function toPublicSettings(settings: AppSettings): PublicSettings {
     voiceInEnabled: effectiveVoiceIn(settings.voiceInEnabled),
     voiceInWhisperModel: parseVoiceInWhisperModel(settings.voiceInWhisperModel),
     voiceInReleased: VOICE_IN_RELEASED,
-    hasApiKey: settings.apiKey.trim().length > 0
+    hasApiKey: settings.apiKey.trim().length > 0,
+    agentToolsEnabled: settings.agentToolsEnabled === true,
+    agentFileRoots: [...settings.agentFileRoots]
   }
 }
 

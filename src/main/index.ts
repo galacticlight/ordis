@@ -1,5 +1,6 @@
-import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeImage, powerMonitor, session, systemPreferences, Tray, screen, shell, type NativeImage, type Session } from 'electron'
-import { existsSync } from 'node:fs'
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, powerMonitor, session, systemPreferences, Tray, screen, shell, type NativeImage, type Session } from 'electron'
+import { randomUUID } from 'node:crypto'
+import { existsSync, realpathSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { AppSettings, ChatMessage, PublicSettings } from '../shared/types'
@@ -9,8 +10,14 @@ import { loadPersonalityPack } from '../shared/personality/pack'
 import { guardOutgoing } from '../shared/personality/traps'
 import { ingestOperatorUtterance } from '../shared/memory/operatorMemory'
 import { health, LlmError } from '../shared/llm/provider'
-import { HARBOR_UNLINKED, streamWithFallback, type ProviderTier } from '../shared/llm/chain'
+import { HARBOR_UNLINKED, streamWithFallback, type ChainEvent, type ProviderTier } from '../shared/llm/chain'
 import { normalizeLocalSettings, probeLocal, resolveLocalBaseUrl } from '../shared/llm/localEndpoint'
+import { createConfirmBroker } from '../shared/agent/confirmBroker'
+import { CONFIRM_TIMEOUT_MS } from '../shared/agent/confirmUi'
+import { createFileTools } from './fileTools'
+import { MAX_ROOTS, rejectRoot } from './fileSandbox'
+import { buildToolRegistry, selectChatMode } from '../shared/agent/toolset'
+import { runAgentTurn } from '../shared/agent/turn'
 import { loadMemory, loadSettings, loadTasks, saveMemory, saveSettings, saveTasks, toPublicSettings } from './store'
 import { PlaintextKeyRefused } from '../shared/secrets'
 import { cancelTtsQueue, enqueueSynthesize, primePackagedEspeakEnv, ttsAvailable } from './tts'
@@ -95,6 +102,19 @@ const habitatClock = createTaskClock({
     setInteractive(true, { skipGreeting: true })
     captionAndSpeak(formatFireLine(task))
   }
+})
+
+// G2 confirmation broker: the renderer can only answer a prompt main issued (`agent:confirm`), default deny.
+const confirmBroker = createConfirmBroker({
+  send: (prompt) => {
+    if (!overlay || overlay.isDestroyed()) throw new Error('overlay unavailable')
+    setInteractive(true, { skipGreeting: true })
+    sendOverlay('ordis:confirm', prompt)
+  },
+  dismiss: () => sendOverlay('ordis:confirm', null),
+  newId: () => randomUUID(),
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (id) => clearTimeout(id as ReturnType<typeof setTimeout>)
 })
 
 let habitatPinned = false
@@ -324,6 +344,7 @@ function createOverlay(): BrowserWindow {
   })
   loadPage(win, 'index')
   win.once('ready-to-show', () => win.showInactive())
+  win.on('closed', () => confirmBroker.denyAll())
   return win
 }
 
@@ -368,6 +389,7 @@ async function runChat(text: string): Promise<void> {
   }
   abort?.abort()
   abort = new AbortController()
+  confirmBroker.denyAll()
   cancelTtsQueue()
   sendOverlay('ordis:status', 'thinking')
   const canned = canonicalReply(trimmed)
@@ -429,7 +451,7 @@ async function runChat(text: string): Promise<void> {
     const prefix = { value: '' }
     let tier: ProviderTier | null = null
     let harborFault: string | null = null
-    for await (const event of streamWithFallback({
+    const chainConfig = {
       local: {
         enabled: settings.localEnabled,
         backend: settings.localBackend,
@@ -444,23 +466,49 @@ async function runChat(text: string): Promise<void> {
         reasoningEffort: OVERLAY_REASONING_EFFORT
       },
       temperature: settings.temperature,
-      messages,
       signal: abort.signal
-    })) {
+    }
+    const onChainEvent = (event: Extract<ChainEvent, { type: 'tier' | 'firstToken' }>): void => {
       if (event.type === 'tier') {
         tier = event.tier
         harborFault = event.skipped.find((skip) => skip.tier === 'harbor' && skip.reason !== HARBOR_UNLINKED)?.reason ?? null
         if (event.tier !== 'offline') sendOverlay('ordis:status', 'speaking')
-        continue
+        return
       }
-      if (event.type === 'firstToken') {
-        // Local-only console mark for latency work (G1/R6); never sent off the machine.
-        console.info(`[ordis] first token via ${event.tier}: ${event.msFromRequest} ms from request, ${event.msFromTurn} ms from turn`)
-        continue
+      // Local-only console mark for latency work (G1/R6); never sent off the machine.
+      console.info(`[ordis] first token via ${event.tier}: ${event.msFromRequest} ms from request, ${event.msFromTurn} ms from turn`)
+    }
+    if (selectChatMode(settings) === 'agent') {
+      // G2: agentToolsEnabled (default off). Tier choice and failure-before-output fallback are the chain's; no second fallback here.
+      await runAgentTurn({
+        chain: chainConfig,
+        messages,
+        // File tools exist only if the provider is loopback AND roots exist (buildToolRegistry + createFileTools).
+        buildRegistry: (provider) =>
+          buildToolRegistry({
+            snapshot: () => habitatClock.snapshot(),
+            now: () => Date.now(),
+            provider,
+            fileTools: createFileTools({ roots: settings.agentFileRoots })
+          }),
+        confirm: ({ toolName, summary }) => confirmBroker.request(toolName, summary, CONFIRM_TIMEOUT_MS),
+        onChainEvent,
+        onText: (text) => {
+          for (const chunk of live.push(text)) sendOverlay('ordis:chunk', chunk)
+          speakLiveDelta(live.text, prefix)
+        },
+        onToolStatus: (line) => sendOverlay('ordis:chunk', { type: 'status', value: line })
+      })
+    } else {
+      for await (const event of streamWithFallback({ ...chainConfig, messages })) {
+        if (event.type === 'tier' || event.type === 'firstToken') {
+          onChainEvent(event)
+          continue
+        }
+        if (event.type !== 'token') continue // tool_calls belong to an injected tools stream, not the plain caption path
+        for (const chunk of live.push(event.value)) sendOverlay('ordis:chunk', chunk)
+        speakLiveDelta(live.text, prefix)
       }
-      if (event.type !== 'token') continue // tool_calls belong to an injected tools stream, not the plain caption path
-      for (const chunk of live.push(event.value)) sendOverlay('ordis:chunk', chunk)
-      speakLiveDelta(live.text, prefix)
     }
     if (tier === 'offline') {
       // Keep the pre-G1 wording when a linked Harbor failed; unlinked stays a plain precept.
@@ -513,6 +561,7 @@ function registerIpc(): void {
     if (typeof patch.captionsEnabled === 'boolean') next.captionsEnabled = patch.captionsEnabled
     if (typeof patch.chatterFrequency === 'number') next.chatterFrequency = patch.chatterFrequency
     if (typeof patch.voiceOutEnabled === 'boolean') next.voiceOutEnabled = patch.voiceOutEnabled
+    if (typeof patch.agentToolsEnabled === 'boolean') next.agentToolsEnabled = patch.agentToolsEnabled
     // G6 release gate: stays false while VOICE_IN_RELEASED is false (src/shared/voice/policy.ts).
     next.voiceInEnabled = effectiveVoiceIn(typeof patch.voiceInEnabled === 'boolean' ? patch.voiceInEnabled : next.voiceInEnabled)
     if (patch.voiceInWhisperModel !== undefined) {
@@ -547,6 +596,43 @@ function registerIpc(): void {
     }
     if (!settings.apiKey.trim()) return { ok: false, error: 'No key stored. Ordis will speak from local precepts.' }
     return health(settings.apiBaseUrl, settings.apiKey)
+  })
+  ipcMain.handle('agent:confirm', (event, confirmId: unknown, approved: unknown): boolean => {
+    // Only the overlay window may answer, and only a pending id that main issued (see confirmBroker).
+    if (!overlay || overlay.isDestroyed() || event.sender !== overlay.webContents) return false
+    return confirmBroker.resolve(confirmId as string, approved === true)
+  })
+  // G3 roots: chosen only through this main-process dialog, only from the Settings window; the model and the
+  // renderer never supply a path. `settings:save` deliberately ignores agentFileRoots.
+  ipcMain.handle('agent:add-root', async (event): Promise<PublicSettings> => {
+    if (!settingsWin || settingsWin.isDestroyed() || event.sender !== settingsWin.webContents) return toPublicSettings(settings)
+    const picked = await dialog.showOpenDialog(settingsWin, {
+      title: 'Share a folder with Ordis (read-only, local model only)',
+      properties: ['openDirectory']
+    })
+    const choice = picked.canceled ? undefined : picked.filePaths[0]
+    if (!choice) return toPublicSettings(settings)
+    try {
+      const real = realpathSync(choice)
+      if (!statSync(real).isDirectory()) return toPublicSettings(settings)
+      const reason = rejectRoot(real, [app.getPath('userData')])
+      if (reason || settings.agentFileRoots.includes(real) || settings.agentFileRoots.length >= MAX_ROOTS) {
+        return toPublicSettings(settings)
+      }
+      settings = { ...settings, agentFileRoots: [...settings.agentFileRoots, real] }
+      persist()
+    } catch {
+      // unreadable choice: keep the list as is
+    }
+    return toPublicSettings(settings)
+  })
+  ipcMain.handle('agent:remove-root', (event, root: unknown): PublicSettings => {
+    if (!settingsWin || settingsWin.isDestroyed() || event.sender !== settingsWin.webContents) return toPublicSettings(settings)
+    if (typeof root === 'string' && settings.agentFileRoots.includes(root)) {
+      settings = { ...settings, agentFileRoots: settings.agentFileRoots.filter((r) => r !== root) }
+      persist()
+    }
+    return toPublicSettings(settings)
   })
   ipcMain.handle('chat:send', async (_e, text: string) => {
     await runChat(String(text ?? ''))
@@ -636,6 +722,7 @@ if (!gotLock) {
   })
 
   app.on('before-quit', () => {
+    confirmBroker.denyAll()
     stopCursorPoll()
     habitatClock.stop()
     persist()

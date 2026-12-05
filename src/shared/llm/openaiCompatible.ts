@@ -1,4 +1,8 @@
+import { ToolCallAccumulator, type OpenAiToolSpec, type ParsedToolCall, type WireMessage } from './toolCalls'
 import { NO_REDIRECT } from './fetchGuard'
+
+export type { OpenAiToolSpec, ParsedToolCall, WireMessage } from './toolCalls'
+
 export interface ChatTurn {
   role: 'system' | 'user' | 'assistant'
   content: string
@@ -12,7 +16,10 @@ export interface StreamChatOptions {
   model: string
   temperature?: number
   reasoningEffort?: ReasoningEffort
-  messages: ChatTurn[]
+  messages: (ChatTurn | WireMessage)[]
+  /** G2: when non-empty, sent as `tools` (+ `tool_choice` when not `auto`). Absent = request body identical to before. */
+  tools?: OpenAiToolSpec[]
+  toolChoice?: 'auto' | 'none' | 'required'
   /** Backend-specific fields (e.g. local thinking switches). Never overrides model/stream/messages. */
   extraBody?: Record<string, unknown>
   fetchImpl?: typeof fetch
@@ -57,6 +64,12 @@ export function chatCompletionsBody(options: StreamChatOptions): Record<string, 
   }
   if (options.reasoningEffort) {
     body.reasoning_effort = options.reasoningEffort
+  }
+  if (options.tools && options.tools.length > 0) {
+    body.tools = options.tools
+    // `auto` is the default when tools are present; Ollama's /v1/chat/completions lists `tool_choice` as
+    // unsupported (docs/api/openai-compatibility.mdx), so only send it when it differs from the default.
+    if (options.toolChoice && options.toolChoice !== 'auto') body.tool_choice = options.toolChoice
   }
   return body
 }
@@ -170,6 +183,125 @@ export function parseSseError(line: string): string | null {
   } catch {
     return null
   }
+}
+
+export type ChatEvent =
+  | { type: 'text'; text: string }
+  | { type: 'tool_calls'; calls: ParsedToolCall[]; finishReason: string | null }
+
+interface SseChunk {
+  text: string | null
+  toolCalls: unknown
+  finishReason: string | null
+}
+
+/** Structured view of one SSE line: text delta, raw `tool_calls` fragments, finish_reason. Null for non-data lines. */
+export function parseSseChunk(line: string): SseChunk | '[DONE]' | null {
+  const trimmed = line.trim()
+  if (!trimmed.startsWith('data:')) return null
+  const data = trimmed.slice(5).trim()
+  if (data === '[DONE]') return '[DONE]'
+  try {
+    const json = JSON.parse(data) as {
+      choices?: {
+        delta?: { content?: string | null; tool_calls?: unknown }
+        message?: { content?: string | null; tool_calls?: unknown }
+        finish_reason?: string | null
+      }[]
+    }
+    const choice = json.choices?.[0]
+    // Some servers answer a streaming request with a whole `message` (llama.cpp doc sample is non-streaming).
+    const part = choice?.delta ?? choice?.message
+    const content = part?.content
+    return {
+      text: typeof content === 'string' && content.length > 0 ? content : null,
+      toolCalls: part?.tool_calls ?? choice?.message?.tool_calls,
+      finishReason: typeof choice?.finish_reason === 'string' ? choice.finish_reason : null
+    }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Tool-aware sibling of streamChatCompletion: yields `text` events as tokens arrive, then one `tool_calls`
+ * event if the model asked for tools (fragments merged by ToolCallAccumulator).
+ * streamChatCompletion is intentionally left untouched so provider work on it (G1) does not conflict.
+ * Headers come from the shared `chatHeaders(apiKey)` (no `Bearer ` for a keyless local server).
+ */
+export async function* streamChatEvents(
+  options: StreamChatOptions
+): AsyncGenerator<ChatEvent, void, unknown> {
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch
+  if (typeof fetchImpl !== 'function') {
+    throw new LlmError('No fetch implementation available')
+  }
+  const response = await fetchImpl(chatCompletionsUrl(options.apiBaseUrl), {
+    method: 'POST',
+    headers: chatHeaders(options.apiKey),
+    body: JSON.stringify(chatCompletionsBody(options)),
+    signal: options.signal,
+    // Do not follow: a 3xx to another origin would resend this POST, which may include tool results.
+    ...NO_REDIRECT
+  })
+  if (!response.ok) {
+    const body = await response.text().catch(() => '')
+    throw new LlmError(
+      `Vocalizer link failed (${response.status}): ${body.slice(0, 240)}`,
+      response.status
+    )
+  }
+  if (!response.body) {
+    throw new LlmError('Vocalizer returned an empty body')
+  }
+
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  const acc = new ToolCallAccumulator()
+  let carry = ''
+  let yielded = 0
+  let finishReason: string | null = null
+  let finished = false
+
+  const consume = (line: string): ChatEvent[] => {
+    const failure = parseSseError(line)
+    if (failure !== null) {
+      throw new LlmError(`Vocalizer stream failed: ${failure.slice(0, 240)}`)
+    }
+    const chunk = parseSseChunk(line)
+    if (chunk === null) return []
+    if (chunk === '[DONE]') {
+      finished = true
+      return []
+    }
+    acc.push(chunk.toolCalls)
+    if (chunk.finishReason) finishReason = chunk.finishReason
+    if (chunk.text === null) return []
+    yielded += 1
+    return [{ type: 'text', text: chunk.text }]
+  }
+
+  while (!finished) {
+    const { done, value } = await reader.read()
+    if (done) break
+    carry += decoder.decode(value, { stream: true })
+    const lines = carry.split('\n')
+    carry = lines.pop() ?? ''
+    for (const line of lines) {
+      for (const event of consume(line)) yield event
+      if (finished) break
+    }
+  }
+  if (!finished) {
+    for (const event of consume(carry + decoder.decode())) yield event
+  }
+
+  const calls = acc.finish()
+  if (calls.length > 0) {
+    yield { type: 'tool_calls', calls, finishReason }
+    return
+  }
+  if (yielded === 0) throw new LlmError('Vocalizer returned no text')
 }
 
 export function parseSseLine(line: string): string | null {

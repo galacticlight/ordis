@@ -13,7 +13,10 @@ const preset = document.getElementById('preset') as HTMLSelectElement
 const alwaysOnTop = document.getElementById('alwaysOnTop') as HTMLInputElement
 const clickThroughIdle = document.getElementById('clickThroughIdle') as HTMLInputElement
 const captionsEnabled = document.getElementById('captionsEnabled') as HTMLInputElement
+const agentToolsEnabled = document.getElementById('agentToolsEnabled') as HTMLInputElement
 const voiceOutEnabled = document.getElementById('voiceOutEnabled') as HTMLInputElement
+const rootsList = document.getElementById('roots') as HTMLDivElement
+const addRootBtn = document.getElementById('addRoot') as HTMLButtonElement
 const voiceInSection = document.getElementById('voiceInSection') as HTMLDivElement
 const voiceInEnabled = document.getElementById('voiceInEnabled') as HTMLInputElement
 const voiceInWhisperModel = document.getElementById('voiceInWhisperModel') as HTMLSelectElement
@@ -22,6 +25,30 @@ const note = document.getElementById('note') as HTMLParagraphElement
 const saveBtn = document.getElementById('save') as HTMLButtonElement
 const testBtn = document.getElementById('test') as HTMLButtonElement
 const clearKeyBtn = document.getElementById('clearKey') as HTMLButtonElement
+
+function renderRoots(settings: PublicSettings): void {
+  rootsList.replaceChildren()
+  for (const root of settings.agentFileRoots) {
+    const row = document.createElement('div')
+    row.className = 'row'
+    const label = document.createElement('p')
+    label.className = 'hint'
+    label.textContent = root // textContent: a folder name is never parsed as HTML
+    const remove = document.createElement('button')
+    remove.type = 'button'
+    remove.className = 'ghost'
+    remove.textContent = 'Remove'
+    remove.addEventListener('click', async () => {
+      renderRoots(await window.ordis.removeAgentRoot(root))
+    })
+    row.append(label, remove)
+    rootsList.append(row)
+  }
+}
+
+addRootBtn.addEventListener('click', async () => {
+  renderRoots(await window.ordis.addAgentRoot())
+})
 
 for (const id of WHISPER_MODEL_IDS) {
   const opt = document.createElement('option')
@@ -76,6 +103,8 @@ async function load(): Promise<void> {
   clickThroughIdle.checked = s.clickThroughIdle
   captionsEnabled.checked = s.captionsEnabled
   voiceOutEnabled.checked = s.voiceOutEnabled
+  agentToolsEnabled.checked = s.agentToolsEnabled
+  renderRoots(s)
   // G6: the push-to-talk controls only appear once the Operator releases voice-in.
   voiceInSection.hidden = !s.voiceInReleased
   voiceInEnabled.checked = s.voiceInEnabled
@@ -93,6 +122,7 @@ saveBtn.addEventListener('click', async () => {
     clickThroughIdle: clickThroughIdle.checked,
     captionsEnabled: captionsEnabled.checked,
     voiceOutEnabled: voiceOutEnabled.checked,
+    agentToolsEnabled: agentToolsEnabled.checked,
     voiceInEnabled: voiceInEnabled.checked,
     voiceInWhisperModel: voiceInWhisperModel.value as VoiceInWhisperModel
   }

@@ -38,6 +38,10 @@ export interface OverlaySettings {
   voiceInEnabled: boolean
   /** On-device whisper.cpp model id. Invalid disk values fall back to the default. */
   voiceInWhisperModel: VoiceInWhisperModel
+  /** P1 (G2): let the model call read-only tools (list timers/reminders). Default off. */
+  agentToolsEnabled: boolean
+  /** P2 (G3): folders the file tools may read. Default none = no file tools. Set only via the main-process folder dialog. */
+  agentFileRoots: string[]
 }
 
 export interface AppSettings extends LlmSettings, OverlaySettings {}
@@ -77,7 +81,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   chatterFrequency: 0,
   voiceOutEnabled: true,
   voiceInEnabled: false,
-  voiceInWhisperModel: DEFAULT_VOICE_IN_WHISPER_MODEL
+  voiceInWhisperModel: DEFAULT_VOICE_IN_WHISPER_MODEL,
+  agentToolsEnabled: false,
+  agentFileRoots: []
 }
 
 export const DEFAULT_MEMORY: OperatorMemory = {
@@ -114,4 +120,6 @@ export interface PublicSettings {
   /** G6 release gate (src/shared/voice/policy.ts). False: voice-in UI stays hidden and locked. */
   voiceInReleased: boolean
   hasApiKey: boolean
+  agentToolsEnabled: boolean
+  agentFileRoots: string[]
 }
