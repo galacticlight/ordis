@@ -305,13 +305,14 @@ describe('local endpoint config', () => {
       ollama: 'http://127.0.0.1:11434/v1'
     })
     expect(resolveLocalBaseUrl('ollama', '')).toBe('http://127.0.0.1:11434/v1')
-    expect(resolveLocalBaseUrl('mlx', 'http://localhost:9000/v1/')).toBe('http://localhost:9000/v1')
+    expect(resolveLocalBaseUrl('mlx', 'http://localhost:9000/v1/')).toBe('http://127.0.0.1:9000/v1')
   })
 
   it('loopback check', () => {
-    for (const ok of ['http://127.0.0.1:8080/v1', 'http://localhost:11434/v1', 'http://[::1]:8080/v1']) {
+    for (const ok of ['http://127.0.0.1:8080/v1', 'http://[::1]:8080/v1']) {
       expect(isLoopbackUrl(ok)).toBe(true)
     }
+    expect(isLoopbackUrl('http://localhost:11434/v1')).toBe(true)
     for (const bad of [
       'https://api.x.ai/v1',
       'http://192.168.1.2:8080/v1',
@@ -322,6 +323,27 @@ describe('local endpoint config', () => {
     ]) {
       expect(isLoopbackUrl(bad)).toBe(false)
     }
+  })
+
+  it('http://localhost:port is rewritten to 127.0.0.1 and used for the local tier; no other names', async () => {
+    const local = await serve(openAiMock(['from-loop']))
+    const port = new URL(local.base).port
+    const urls: string[] = []
+    const fetchImpl = ((input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      urls.push(url)
+      return globalThis.fetch(input, init)
+    }) as typeof fetch
+    const r = await collect(
+      options({ local: { baseUrl: `http://localhost:${port}/v1` }, fetchImpl })
+    )
+    expect(r.tier).toBe('local')
+    expect(r.text).toBe('from-loop')
+    expect(urls.length).toBeGreaterThan(0)
+    expect(urls.every((u) => u.startsWith(`http://127.0.0.1:${port}/`))).toBe(true)
+    expect(urls.every((u) => !u.includes('localhost'))).toBe(true)
+    expect(isLoopbackUrl('http://localhost.evil.com/v1')).toBe(false)
+    expect(isLoopbackUrl('http://[::1]:8080/v1')).toBe(true)
   })
 
   it('probe refuses non-loopback before fetching', async () => {
@@ -376,6 +398,9 @@ describe('local model profiles (G13)', () => {
       mlx: 'mlx-community/Qwen3.5-4B-MLX-4bit',
       ollama: 'qwen3.5:4b'
     })
+    expect(LOCAL_PROFILES['m1-16gb'].maxTokensChat).toBe(512)
+    expect(LOCAL_PROFILES['m1-16gb'].maxTokensTool).toBe(2048)
+    expect(LOCAL_PROFILES['m5pro-64gb'].maxTokensChat).toBe(512)
     expect(LOCAL_PROFILES['m5pro-64gb'].tuned).toBe(false)
     expect(Object.values(LOCAL_PROFILES['m5pro-64gb'].models).every((m) => m === '')).toBe(true)
   })
