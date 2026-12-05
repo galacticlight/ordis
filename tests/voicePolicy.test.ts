@@ -41,7 +41,7 @@ describe('G6 release gate (mic stays off until the Operator decides)', () => {
     expect(micPermissionAllowed({ ...base, permission: 'display-capture' })).toBe(false)
   })
 
-  // Present from the wiring commit onward; skipped on this core-only commit.
+  // Present from the wiring commit onward; skipped on the earlier core-only commit.
   it.skipIf(!read('src/main/store.ts').includes('effectiveVoiceIn(base.voiceInEnabled)'))(
     'routes every voiceInEnabled write and the permission handler through the gate',
     () => {

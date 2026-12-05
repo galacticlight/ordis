@@ -1,6 +1,7 @@
 import './settings.css'
 import { harborLinkCue } from '../../shared/harborCue'
 import { HARBOR_API_BASE_URL, HARBOR_MODEL, type PublicSettings } from '../../shared/types'
+import { WHISPER_MODEL_IDS, WHISPER_MODEL_INFO, type VoiceInWhisperModel } from '../../shared/voice/whisperModels'
 
 const OPENAI_API_BASE_URL = 'https://api.openai.com/v1'
 const OPENAI_MODEL = 'gpt-4o-mini'
@@ -13,13 +14,23 @@ const alwaysOnTop = document.getElementById('alwaysOnTop') as HTMLInputElement
 const clickThroughIdle = document.getElementById('clickThroughIdle') as HTMLInputElement
 const captionsEnabled = document.getElementById('captionsEnabled') as HTMLInputElement
 const voiceOutEnabled = document.getElementById('voiceOutEnabled') as HTMLInputElement
-const voiceInRow = document.getElementById('voiceInRow') as HTMLLabelElement
+const voiceInSection = document.getElementById('voiceInSection') as HTMLDivElement
 const voiceInEnabled = document.getElementById('voiceInEnabled') as HTMLInputElement
+const voiceInWhisperModel = document.getElementById('voiceInWhisperModel') as HTMLSelectElement
 const keyStatus = document.getElementById('key-status') as HTMLParagraphElement
 const note = document.getElementById('note') as HTMLParagraphElement
 const saveBtn = document.getElementById('save') as HTMLButtonElement
 const testBtn = document.getElementById('test') as HTMLButtonElement
 const clearKeyBtn = document.getElementById('clearKey') as HTMLButtonElement
+
+for (const id of WHISPER_MODEL_IDS) {
+  const opt = document.createElement('option')
+  opt.value = id
+  const info = WHISPER_MODEL_INFO[id]
+  const mem = info.mem ? `, ${info.mem} mem` : ', mem unpublished'
+  opt.textContent = `${id} (${info.disk} disk${mem})`
+  voiceInWhisperModel.append(opt)
+}
 
 function describeKey(settings: PublicSettings): string {
   return harborLinkCue(settings.hasApiKey)
@@ -65,9 +76,10 @@ async function load(): Promise<void> {
   clickThroughIdle.checked = s.clickThroughIdle
   captionsEnabled.checked = s.captionsEnabled
   voiceOutEnabled.checked = s.voiceOutEnabled
-  // G6: the push-to-talk toggle only appears once the Operator releases voice-in.
-  voiceInRow.hidden = !s.voiceInReleased
+  // G6: the push-to-talk controls only appear once the Operator releases voice-in.
+  voiceInSection.hidden = !s.voiceInReleased
   voiceInEnabled.checked = s.voiceInEnabled
+  voiceInWhisperModel.value = s.voiceInWhisperModel
   apiKey.value = ''
   keyStatus.textContent = describeKey(s)
   syncClearControl(s)
@@ -81,7 +93,8 @@ saveBtn.addEventListener('click', async () => {
     clickThroughIdle: clickThroughIdle.checked,
     captionsEnabled: captionsEnabled.checked,
     voiceOutEnabled: voiceOutEnabled.checked,
-    voiceInEnabled: voiceInEnabled.checked
+    voiceInEnabled: voiceInEnabled.checked,
+    voiceInWhisperModel: voiceInWhisperModel.value as VoiceInWhisperModel
   }
   const typed = apiKey.value.trim()
   if (typed) {

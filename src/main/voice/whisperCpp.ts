@@ -4,6 +4,12 @@ import { cpus, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { float32ToInt16, writePcm16Wav } from '../../shared/audio/wav'
 import { VOICE_SAMPLE_RATE } from '../../shared/voice/pcm'
+import {
+  DEFAULT_VOICE_IN_WHISPER_MODEL,
+  parseVoiceInWhisperModel,
+  whisperModelFile,
+  type VoiceInWhisperModel
+} from '../../shared/voice/whisperModels'
 
 /**
  * whisper.cpp via its `whisper-cli` binary. Metal is used by default on Apple Silicon builds
@@ -11,7 +17,12 @@ import { VOICE_SAMPLE_RATE } from '../../shared/voice/pcm'
  * Audio goes to a 0600 temp WAV (whisper-cli reads 16-bit WAV files; `-f -` stdin was tried on
  * the box build and produced no transcript) which is deleted in finally. No network.
  */
-export const WHISPER_MODEL_FILE = 'ggml-base.en.bin'
+export function whisperModelBasename(id: unknown = DEFAULT_VOICE_IN_WHISPER_MODEL): string {
+  return whisperModelFile(parseVoiceInWhisperModel(id))
+}
+
+/** @deprecated use whisperModelBasename(id); kept as the historical base.en filename. */
+export const WHISPER_MODEL_FILE = whisperModelBasename('base.en')
 const SPAWN_TIMEOUT_MS = 20_000
 
 export function whisperCliCandidates(resourcesPath?: string, cwd = process.cwd()): string[] {
@@ -23,12 +34,19 @@ export function whisperCliCandidates(resourcesPath?: string, cwd = process.cwd()
   return list
 }
 
-export function whisperModelCandidates(resourcesPath?: string, userData?: string, cwd = process.cwd()): string[] {
+export function whisperModelCandidates(
+  resourcesPath?: string,
+  userData?: string,
+  cwd = process.cwd(),
+  modelId: VoiceInWhisperModel = DEFAULT_VOICE_IN_WHISPER_MODEL
+): string[] {
+  const file = whisperModelFile(parseVoiceInWhisperModel(modelId))
   const list: string[] = []
+  // Absolute path override, if the file is actually present. Never fetched.
   if (process.env.ORDIS_WHISPER_MODEL) list.push(process.env.ORDIS_WHISPER_MODEL)
-  if (resourcesPath) list.push(join(resourcesPath, 'voice-in', WHISPER_MODEL_FILE))
-  if (userData) list.push(join(userData, 'voice-in', WHISPER_MODEL_FILE))
-  list.push(join(cwd, 'vendor', 'voice', 'voice-in', WHISPER_MODEL_FILE))
+  if (resourcesPath) list.push(join(resourcesPath, 'voice-in', file))
+  if (userData) list.push(join(userData, 'voice-in', file))
+  list.push(join(cwd, 'vendor', 'voice', 'voice-in', file))
   return list
 }
 
@@ -46,8 +64,13 @@ export function findWhisperCli(resourcesPath?: string): string | null {
   return whisperCliCandidates(resourcesPath).find(runnable) ?? null
 }
 
-export function findWhisperModel(resourcesPath?: string, userData?: string): string | null {
-  return whisperModelCandidates(resourcesPath, userData).find((p) => existsSync(p)) ?? null
+export function findWhisperModel(
+  resourcesPath?: string,
+  userData?: string,
+  modelId: VoiceInWhisperModel = DEFAULT_VOICE_IN_WHISPER_MODEL,
+  cwd = process.cwd()
+): string | null {
+  return whisperModelCandidates(resourcesPath, userData, cwd, modelId).find((p) => existsSync(p)) ?? null
 }
 
 export function defaultWhisperThreads(): number {

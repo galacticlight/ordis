@@ -11,6 +11,8 @@ export interface VoiceInDeps {
   voiceInSetting: () => boolean
   loadVad: () => Promise<VadModel | null>
   loadStt: () => SpeechToText | null
+  /** When this changes between holds, STT is re-resolved (missing model fails closed). */
+  sttKey?: () => string
   onStatus: (status: CompanionStatus) => void
   onCaption: (text: string) => void
   /** Existing chat path (runChat). */
@@ -42,12 +44,17 @@ export function createVoiceIn(deps: VoiceInDeps): VoiceIn {
   const tracker = new LatencyTracker()
   let vad: VadModel | null = null
   let stt: SpeechToText | null = null
+  let loadedSttKey = ''
 
   const enabled = (): boolean => effectiveVoiceIn(deps.voiceInSetting(), deps.released)
 
   async function ensureEngines(): Promise<boolean> {
     if (!vad) vad = await deps.loadVad()
-    if (!stt) stt = deps.loadStt()
+    const key = deps.sttKey?.() ?? ''
+    if (!stt || key !== loadedSttKey) {
+      stt = deps.loadStt()
+      loadedSttKey = key
+    }
     return Boolean(vad && stt)
   }
 

@@ -1,3 +1,7 @@
+import { DEFAULT_VOICE_IN_WHISPER_MODEL, type VoiceInWhisperModel } from './voice/whisperModels'
+export type { VoiceInWhisperModel } from './voice/whisperModels'
+export { DEFAULT_VOICE_IN_WHISPER_MODEL, WHISPER_MODEL_IDS } from './voice/whisperModels'
+
 export type CompanionStatus = 'idle' | 'listening' | 'thinking' | 'speaking'
 
 export interface ChatMessage {
@@ -21,6 +25,8 @@ export interface OverlaySettings {
   chatterFrequency: number
   voiceOutEnabled: boolean
   voiceInEnabled: boolean
+  /** On-device whisper.cpp model id. Invalid disk values fall back to the default. */
+  voiceInWhisperModel: VoiceInWhisperModel
 }
 
 export interface AppSettings extends LlmSettings, OverlaySettings {}
@@ -54,7 +60,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   captionsEnabled: true,
   chatterFrequency: 0,
   voiceOutEnabled: true,
-  voiceInEnabled: false
+  voiceInEnabled: false,
+  voiceInWhisperModel: DEFAULT_VOICE_IN_WHISPER_MODEL
 }
 
 export const DEFAULT_MEMORY: OperatorMemory = {
@@ -82,6 +89,7 @@ export interface PublicSettings {
   chatterFrequency: number
   voiceOutEnabled: boolean
   voiceInEnabled: boolean
+  voiceInWhisperModel: VoiceInWhisperModel
   /** G6 release gate (src/shared/voice/policy.ts). False: voice-in UI stays hidden and locked. */
   voiceInReleased: boolean
   hasApiKey: boolean

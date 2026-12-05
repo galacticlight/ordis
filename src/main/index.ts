@@ -24,6 +24,7 @@ import { effectiveVoiceIn, micPermissionAllowed } from '../shared/voice/policy'
 import { createVoiceIn } from './voice/voiceIn'
 import { createSileroVad, findSileroModel } from './voice/sileroVad'
 import { createWhisperStt, findWhisperCli, findWhisperModel } from './voice/whisperCpp'
+import { parseVoiceInWhisperModel } from '../shared/voice/whisperModels'
 
 let overlay: BrowserWindow | null = null
 let settingsWin: BrowserWindow | null = null
@@ -58,10 +59,11 @@ const voiceIn = createVoiceIn({
   },
   loadStt: () => {
     const bin = findWhisperCli(packagedResources())
-    const model = findWhisperModel(packagedResources(), app.getPath('userData'))
+    const model = findWhisperModel(packagedResources(), app.getPath('userData'), settings.voiceInWhisperModel)
     if (!bin || !model) return null
     return createWhisperStt({ bin, model, scratchDir: join(app.getPath('userData'), 'voice-in-scratch') })
   },
+  sttKey: () => settings.voiceInWhisperModel,
   onStatus: (status) => sendOverlay('ordis:status', status),
   onCaption: (text) => {
     for (const chunk of streamText(text)) sendOverlay('ordis:chunk', chunk)
@@ -483,6 +485,9 @@ function registerIpc(): void {
     if (typeof patch.voiceOutEnabled === 'boolean') next.voiceOutEnabled = patch.voiceOutEnabled
     // G6 release gate: stays false while VOICE_IN_RELEASED is false (src/shared/voice/policy.ts).
     next.voiceInEnabled = effectiveVoiceIn(typeof patch.voiceInEnabled === 'boolean' ? patch.voiceInEnabled : next.voiceInEnabled)
+    if (patch.voiceInWhisperModel !== undefined) {
+      next.voiceInWhisperModel = parseVoiceInWhisperModel(patch.voiceInWhisperModel)
+    }
     // Explicit clear unlinks Harbor without wiping other prefs; omitted apiKey leaves the stored key.
     if (patch.clearApiKey === true) next.apiKey = ''
     else if (typeof patch.apiKey === 'string') next.apiKey = patch.apiKey.trim()

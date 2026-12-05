@@ -1,7 +1,7 @@
 /**
  * G6 latency harness: end-of-speech -> first TTS audio, on recorded push-to-talk utterances.
  *
- *   npm run voice:latency -- --fixtures <dir> [--out <dir>] [--vad silero|energy] [--runs 1]
+ *   npm run voice:latency -- --fixtures <dir> [--out <dir>] [--vad silero|energy] [--runs 1] [--whisper-model tiny.en|base.en|...]
  *
  * Per utterance (fixture format: src/shared/voice/fixtures.ts):
  *   1. "Key release" happens at the end of the WAV (the recording stops when PTT is released).
@@ -30,6 +30,7 @@ import { handleHabitatTurn } from '../../src/shared/habitat/tasks'
 import { createMemory } from '../../src/shared/memory/operatorMemory'
 import { createSileroVad, findSileroModel } from '../../src/main/voice/sileroVad'
 import { createWhisperStt, findWhisperCli, findWhisperModel } from '../../src/main/voice/whisperCpp'
+import { parseVoiceInWhisperModel } from '../../src/shared/voice/whisperModels'
 import { synthesizeRadio } from '../../src/main/tts'
 import { kokoroReady, synthesizeKokoro, warmupKokoro } from '../../src/main/kokoro'
 
@@ -53,10 +54,11 @@ async function main(): Promise<void> {
   const manifest = parseManifest(readFileSync(join(fixtures, 'manifest.json'), 'utf8'))
   loadPersonalityPack(join(process.cwd(), 'personality'))
 
+  const modelId = parseVoiceInWhisperModel(arg('whisper-model') ?? undefined)
   const bin = findWhisperCli()
-  const model = findWhisperModel()
-  if (!bin || !model) throw new Error('whisper-cli or ggml model not found (ORDIS_WHISPER_CLI / ORDIS_WHISPER_MODEL or vendor/voice/voice-in)')
-  const stt = createWhisperStt({ bin, model })
+  const model = findWhisperModel(undefined, undefined, modelId)
+  if (!bin || !model) throw new Error(`whisper-cli or ggml-${modelId} not found (ORDIS_WHISPER_CLI / ORDIS_WHISPER_MODEL or vendor/voice/voice-in)`)
+  const stt = createWhisperStt({ bin, model, timeoutMs: 60_000 })
   let vad: VadModel
   const vadKind = arg('vad', 'silero')
   if (vadKind === 'energy') vad = createEnergyVad()
@@ -123,6 +125,7 @@ async function main(): Promise<void> {
     arch: arch(),
     cpu: cpus()[0]?.model ?? 'unknown',
     cpuCount: cpus().length,
+    whisperModelId: modelId,
     whisperModel: model.split('/').pop(),
     vad: vadKind,
     tts: ttsEngine,

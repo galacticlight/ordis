@@ -28,5 +28,5 @@ Proposed README text (only if Yes):
 
 - **Data flow:** audio never leaves the device and is not kept: in memory during the hold, a 0600 temp WAV for whisper-cli deleted right after (`src/main/voice/whisperCpp.ts`). The *transcript* is treated like typed text: if a Harbor key is stored, it goes to api.x.ai as chat, as typed text does today (`README.md` Harbor section).
 - **Permissions:** one new macOS permission (Microphone). No Accessibility/Input Monitoring: push-to-talk only works while the overlay is focused/interactive (global hold-to-talk would need that extra permission; deferred).
-- **Assets:** whisper-cli (Homebrew `whisper-cpp`), `ggml-base.en.bin` (~148 MB, box-measured file size) and `silero_vad.onnx` (~2.2 MB) must be on the Mac; they are not yet vendored into `Ordis.app` (open item).
+- **Assets:** whisper-cli (Homebrew `whisper-cpp`), the selected ggml model (default `ggml-base.en.bin`, 142 MiB published / 148 MB box-measured file size) and `silero_vad.onnx` (~2.2 MB) must be on the Mac; they are not yet vendored into `Ordis.app` (open item).
 - **Latency:** real end-of-speech to first-audio numbers need 20 utterances recorded on the M1 (`docs/voice-in.md`). Box numbers are non-representative.
