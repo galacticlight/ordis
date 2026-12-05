@@ -9,7 +9,18 @@ import { loadPersonalityPack } from '../shared/personality/pack'
 import { guardOutgoing } from '../shared/personality/traps'
 import { ingestOperatorUtterance } from '../shared/memory/operatorMemory'
 import { health, streamChatCompletion, LlmError } from '../shared/llm/provider'
-import { loadMemory, loadSettings, loadTasks, saveMemory, saveSettings, saveTasks, toPublicSettings } from './store'
+import {
+  loadHistory,
+  loadMemory,
+  loadSettings,
+  loadTasks,
+  saveHistory,
+  saveMemory,
+  saveSettings,
+  saveTasks,
+  toPublicSettings
+} from './store'
+import { capHistory } from '../shared/memory/chatHistory'
 import { PlaintextKeyRefused } from '../shared/secrets'
 import { cancelTtsQueue, enqueueSynthesize, primePackagedEspeakEnv, ttsAvailable } from './tts'
 import { startOsPlayback } from './playback'
@@ -185,6 +196,7 @@ function persist(): void {
   saveSettings(settings)
   saveMemory(memory)
   saveTasks(habitatClock.snapshot())
+  saveHistory(history)
 }
 
 function speak(text: string): void {
@@ -325,7 +337,7 @@ async function runChat(text: string): Promise<void> {
     for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
     speak(full)
     history.push(newMessage('ordis', full))
-    if (history.length > 40) history = history.slice(-40)
+    history = capHistory(history)
     persist()
     sendOverlay('ordis:status', 'idle')
     return
@@ -354,7 +366,7 @@ async function runChat(text: string): Promise<void> {
     for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
     speak(full)
     history.push(newMessage('ordis', full))
-    if (history.length > 40) history = history.slice(-40)
+    history = capHistory(history)
     persist()
     sendOverlay('ordis:status', 'idle')
     return
@@ -400,7 +412,7 @@ async function runChat(text: string): Promise<void> {
     speak(full)
   }
   history.push(newMessage('ordis', full))
-  if (history.length > 40) history = history.slice(-40)
+  history = capHistory(history)
   persist()
   sendOverlay('ordis:status', 'idle')
 }
@@ -492,6 +504,7 @@ if (!gotLock) {
     loadPersonalityPack(personalityDir())
     settings = loadSettings()
     memory = loadMemory()
+    history = loadHistory()
     setKokoroCache(join(app.getPath('userData'), 'kokoro'))
     primePackagedEspeakEnv()
     warmupKokoro()

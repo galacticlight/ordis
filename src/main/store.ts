@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { writeFileAtomic } from './atomicWrite'
 import { readOrQuarantine } from './quarantineCorrupt'
+import { loadHistoryFile, saveHistoryFile } from './historyStore'
 import {
   DEFAULT_SETTINGS,
   type AppSettings,
@@ -12,6 +13,7 @@ import {
 } from '../shared/types'
 import { createMemory, parseMemoryJson, serializeMemoryJson } from '../shared/memory/operatorMemory'
 import { normalizeTasks, type HabitatTask } from '../shared/habitat/tasks'
+import type { ChatMessage } from '../shared/types'
 
 function dir(): string {
   const d = app.getPath('userData')
@@ -33,6 +35,10 @@ function memoryFile(): string {
 
 function tasksFile(): string {
   return join(dir(), 'tasks.json')
+}
+
+function historyFile(): string {
+  return join(dir(), 'history.json')
 }
 
 function electronSecretBox(): SecretBox {
@@ -140,4 +146,12 @@ export function loadTasks(): HabitatTask[] {
 
 export function saveTasks(tasks: HabitatTask[]): void {
   writeFileAtomic(tasksFile(), JSON.stringify(tasks, null, 2))
+}
+
+export function loadHistory(): ChatMessage[] {
+  return loadHistoryFile(historyFile())
+}
+
+export function saveHistory(history: readonly ChatMessage[]): void {
+  saveHistoryFile(historyFile(), history)
 }
