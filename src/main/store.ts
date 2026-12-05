@@ -28,6 +28,7 @@ import { serializeMemoryJson } from '../shared/memory/operatorMemory'
 import { normalizeTasks, type HabitatTask } from '../shared/habitat/tasks'
 import { effectiveVoiceIn, VOICE_IN_RELEASED } from '../shared/voice/policy'
 import { parseVoiceInWhisperModel } from '../shared/voice/whisperModels'
+import { clampCephalonIntensity, parseCephalonVoiceEnabled } from '../shared/audio/cephalonVoice'
 import type { ChatMessage } from '../shared/types'
 
 function dir(): string {
@@ -112,6 +113,8 @@ export function loadSettings(): AppSettings {
   }
   base.voiceInEnabled = effectiveVoiceIn(base.voiceInEnabled)
   base.voiceInWhisperModel = parseVoiceInWhisperModel(base.voiceInWhisperModel)
+  base.cephalonVoiceEnabled = parseCephalonVoiceEnabled(base.cephalonVoiceEnabled)
+  base.cephalonVoiceIntensity = clampCephalonIntensity(base.cephalonVoiceIntensity)
   base.setupNoticeShown = base.setupNoticeShown === true
   base.agentFileRoots = normalizeRoots(base.agentFileRoots, [app.getPath('userData')])
   return base
@@ -150,6 +153,8 @@ export function toPublicSettings(settings: AppSettings): PublicSettings {
     captionsEnabled: settings.captionsEnabled,
     chatterFrequency: settings.chatterFrequency,
     voiceOutEnabled: settings.voiceOutEnabled,
+    cephalonVoiceEnabled: parseCephalonVoiceEnabled(settings.cephalonVoiceEnabled),
+    cephalonVoiceIntensity: clampCephalonIntensity(settings.cephalonVoiceIntensity),
     voiceInEnabled: effectiveVoiceIn(settings.voiceInEnabled),
     voiceInWhisperModel: parseVoiceInWhisperModel(settings.voiceInWhisperModel),
     voiceInReleased: VOICE_IN_RELEASED,

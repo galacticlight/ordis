@@ -33,6 +33,7 @@ export interface OrdisBridge {
   /** Answer the pending prompt. Main ignores any id it did not issue. */
   respondConfirm: (confirmId: string, approved: boolean) => Promise<void>
   onVoice: (cb: (payload: { sampleRate: number; pcm: Uint8Array; speakers?: boolean }) => void) => () => void
+  onVoiceStop: (cb: () => void) => () => void
   /** G6 push-to-talk. Main refuses all of these unless voice-in is released and enabled. */
   pttStart: () => Promise<boolean>
   pttChunk: (pcm16k: Float32Array) => void
@@ -73,6 +74,7 @@ const bridge: OrdisBridge = {
   removeAgentRoot: (root) => ipcRenderer.invoke('agent:remove-root', root),
   respondConfirm: (confirmId, approved) => ipcRenderer.invoke('agent:confirm', confirmId, approved === true),
   onVoice: (cb) => subscribe('ordis:voice', cb),
+  onVoiceStop: (cb) => subscribe('ordis:voice-stop', cb),
   pttStart: () => ipcRenderer.invoke('voice:ptt-start'),
   pttChunk: (pcm16k) => ipcRenderer.send('voice:ptt-chunk', pcm16k),
   pttEnd: () => ipcRenderer.invoke('voice:ptt-end'),
