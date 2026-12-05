@@ -24,8 +24,12 @@ describe('overlayPageUrl', () => {
       overlayPageUrl('index', null, 'file:///tmp/index.html', 'raymarch')
     ).toBe('file:///tmp/index.html?mercury=raymarch')
     expect(overlayPageUrl('index', 'http://localhost:5173', 'file:///tmp/index.html', 'mesh')).toBe(
+      'http://localhost:5173/?mercury=mesh'
+    )
+    expect(overlayPageUrl('index', 'http://localhost:5173', 'file:///tmp/index.html', 'bogus')).toBe(
       'http://localhost:5173'
     )
+    expect(overlayPageUrl('index', null, 'file:///tmp/index.html', undefined)).toBe('file:///tmp/index.html')
   })
 
   it('main loads pages through overlayPageUrl', () => {

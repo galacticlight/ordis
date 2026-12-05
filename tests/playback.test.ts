@@ -5,9 +5,12 @@ import { describe, expect, it } from 'vitest'
 import { osPlaybackCandidates, playbackArgs, resolvePlaybackBin } from '../src/main/playback'
 
 const root = process.cwd()
+// Resealed for PR #14 (mercury flux). overlay.css resealed for the caption scroll / 401-clipping fix.
+// Previous #14 avatar seal: 7dffdebb0ab916706790732c2bd5c8a74666e6a3349f637bda098b13833e162c
+// Previous overlay.css seal: f2517eb5554584cd955b11fa914e95f2376da1637e210bf22caf1cf15f9334fa
 const CUBE_SEAL = {
-  avatar: '56c2f2f773fc0d71ca38f82c69a97b0ab5ad19724dcc268c578ba2a7ca916bcf',
-  overlayCss: 'f2517eb5554584cd955b11fa914e95f2376da1637e210bf22caf1cf15f9334fa'
+  avatar: 'c5ec1b5b4956f5897bff9c3d27feb6180dc6dc35eb03e8460faee97e8ff246c4',
+  overlayCss: '66d99203f57a1f64742d831f41cc9417a2dfb1c05619466d90afbb472681bebe'
 }
 
 function sha256(rel: string): string {
@@ -45,6 +48,7 @@ describe('main-process audible playback', () => {
     expect(overlay).toContain('ac.resume()')
     expect(overlay).toContain('console.error')
     expect(overlay).toContain('setVoiceAmp')
+    expect(overlay).toContain('pushVoice')
     expect(overlay).toContain('payload.speakers')
     const tts = readFileSync(join(root, 'src/main/tts.ts'), 'utf8')
     expect(tts).toContain('synthesizeKokoro')

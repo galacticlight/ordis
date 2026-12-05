@@ -69,9 +69,9 @@ describe('mercury field kernels', () => {
 })
 
 describe('mercury render-path toggle', () => {
-  it('defaults to mesh and only enables raymarch when asked', () => {
-    expect(OrdisAvatar.resolveRenderPath('')).toBe('mesh')
-    expect(OrdisAvatar.resolveRenderPath('?foo=1')).toBe('mesh')
+  it('defaults to raymarch and only uses mesh when asked (or on runtime GL failure)', () => {
+    expect(OrdisAvatar.resolveRenderPath('')).toBe('raymarch')
+    expect(OrdisAvatar.resolveRenderPath('?foo=1')).toBe('raymarch')
     expect(OrdisAvatar.resolveRenderPath('?mercury=raymarch')).toBe('raymarch')
     expect(OrdisAvatar.resolveRenderPath('?mercury=mesh')).toBe('mesh')
   })
@@ -99,7 +99,8 @@ describe('raymarch speech release', () => {
     expect(raymarchRippleAmp(life, speaking, false, 0.5)).not.toBe(0)
     expect(raymarchRippleAmp(1, speaking, false, 0.5)).toBe(0)
     const src = readFileSync(join(process.cwd(), 'src/renderer/src/avatar/OrdisAvatar.ts'), 'utf8')
-    expect(src).toContain('raymarchRippleAmp(life, held, this.status === \'speaking\', amp)')
+    // Speech now comes from the playback-timed voice drive, not the status alone.
+    expect(src).toContain('raymarchRippleAmp(life, held, speaking, amp)')
     expect(src).not.toMatch(/life < 1 && this\.status === 'speaking' \? rippleAmpFromVoice/)
   })
 })

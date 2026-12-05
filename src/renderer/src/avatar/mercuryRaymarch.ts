@@ -1,5 +1,11 @@
 /**
- * Raymarched implicit mercury volume. Spike path only; default avatar stays mesh.
+ * Raymarched implicit mercury volume: the default mercury core. The mesh sphere in
+ * OrdisAvatar is only a runtime fallback (no WebGL2, or this program fails to compile/link;
+ * see mercuryRenderPath.ts). The surface always carries a slow liquid flux (uFlux/uFluxTime);
+ * speech deepens it (uSpeak) and adds RMS-driven ripples (uRipples).
+ *
+ * Perf budget (see docs/mercury-perf.md): at most MERCURY_MAX_STEPS march steps per pixel,
+ * 36 at idle and 56 while speaking; the flux term is only evaluated within 0.06 of the surface.
  */
 import * as THREE from 'three'
 import { MERCURY_RIPPLE_DISPLACE_DEFAULT, MERCURY_SMOOTH_K_DEFAULT } from './mercuryField'
@@ -26,6 +32,9 @@ uniform float uIdleMul;
 uniform float uNoiseAmt;
 uniform float uRippleDisplace;
 uniform float uSmoothK;
+uniform float uFlux;
+uniform float uFluxTime;
+uniform float uSpeak;
 uniform int uSteps;
 uniform sampler2D envMap;
 uniform float uEnvIntensity;
@@ -92,12 +101,23 @@ float rippleDisp(float rad, float life, float amp, float speed) {
   return band * attack * release * amp * uRippleDisplace;
 }
 
-// Conservative distance: smooth-union of sphere SDFs only. No density residual, no noise.
+// Always-on liquid flux: a few incommensurate travelling waves, amplitude uFlux.
+float fluxDisp(vec3 p) {
+  float t = uFluxTime;
+  float w = sin(p.x * 21.0 + t * 1.3) * sin(p.y * 19.0 - t * 1.1)
+          + 0.6 * sin(p.z * 23.0 + p.x * 7.0 + t * 0.9)
+          + 0.5 * sin((p.x + p.y - p.z) * 15.0 - t * 1.7);
+  return w * uFlux * 0.476;
+}
+
+// Smooth-union of sphere SDFs, plus the flux near the surface. The flux gradient is bounded
+// (|grad| <= ~30 * uFlux), and march() under-steps by 0.8 to stay conservative.
 float fieldSdf(vec3 p) {
   float d = length(p - uBalls[0]) - uRadii[0];
   for (int i = 1; i < 5; i++) {
     d = smin(d, length(p - uBalls[i]) - uRadii[i], uSmoothK);
   }
+  if (d < 0.06) d -= fluxDisp(p);
   return d;
 }
 
@@ -130,7 +150,7 @@ bool march(vec3 ro, vec3 rd, out vec3 hitP, out float tHit) {
   float start = length(vLocalPos - ro);
   float t = max(0.0, start - 0.002);
   float maxT = t + 1.6;
-  for (int i = 0; i < 72; i++) {
+  for (int i = 0; i < ${MERCURY_MAX_STEPS}; i++) {
     if (i >= uSteps) break;
     vec3 p = ro + rd * t;
     float d = fieldSdf(p);
@@ -139,7 +159,7 @@ bool march(vec3 ro, vec3 rd, out vec3 hitP, out float tHit) {
       tHit = t;
       return true;
     }
-    t += max(d, 0.0015);
+    t += max(d * 0.8, 0.0015);
     if (t > maxT) break;
   }
   return false;
@@ -154,7 +174,7 @@ void main() {
 
   vec3 Nlocal = fieldNormal(p);
   float ripple = speechRipple(p);
-  float n = valueNoise(p * 3.4 + vec3(uTime * 0.17, uTime * 0.11, -uTime * 0.09));
+  float n = valueNoise(p * 3.4 + vec3(uFluxTime * 0.31, uFluxTime * 0.2, -uFluxTime * 0.17));
   vec3 radial = length(p) > 1e-4 ? normalize(p) : Nlocal;
   Nlocal = normalize(Nlocal + radial * ripple * 10.0 + vec3(n - 0.5) * uNoiseAmt * 0.35);
 
@@ -185,6 +205,7 @@ void main() {
   vec3 cyan = vec3(0.494, 0.722, 0.706);
   col += cyan * uPulse * 0.42 * uIdleMul;
   col += cyan * ripple * 0.55;
+  col += cyan * uSpeak * 0.16;
   gl_FragColor = vec4(col, 1.0);
 #include <tonemapping_fragment>
 #include <colorspace_fragment>
@@ -213,7 +234,10 @@ export function createMercuryVolume(envMap: THREE.Texture | null = null): THREE.
       uNoiseAmt: { value: 0.04 },
       uRippleDisplace: { value: MERCURY_RIPPLE_DISPLACE_DEFAULT },
       uSmoothK: { value: MERCURY_SMOOTH_K_DEFAULT },
-      uSteps: { value: 56 },
+      uFlux: { value: 0.0045 },
+      uFluxTime: { value: 0 },
+      uSpeak: { value: 0 },
+      uSteps: { value: 36 },
       envMap: { value: envMap },
       uEnvIntensity: { value: 1.35 }
     },
