@@ -13,14 +13,32 @@ import { streamChatCompletion, type ChatTurn, type ReasoningEffort } from './ope
 import {
   LOCAL_FIRST_TOKEN_TIMEOUT_MS,
   LOCAL_PROBE_TIMEOUT_MS,
+  isLoopback,
   isLoopbackUrl,
   probeLocal,
   resolveLocalBaseUrl,
   type LocalBackend
 } from './localEndpoint'
+
+export { isLoopback } from './localEndpoint'
 import { DEFAULT_LOCAL_PROFILE, LOCAL_PROFILES, thinkingOffBody, type LocalProfileId } from './localProfiles'
 
 export type ProviderTier = 'local' | 'harbor' | 'offline'
+
+/** Active provider after the chain has chosen a tier. File tools should register only when `loopback` is true. */
+export interface ProviderDescriptor {
+  tier: ProviderTier
+  loopback: boolean
+}
+
+/**
+ * Offline is always loopback (no model sees the turn). Local is loopback only if its URL is
+ * (the chain refuses a non-loopback local URL before calling). Harbor follows its configured base URL.
+ */
+export function describeProvider(tier: ProviderTier, baseUrl = ''): ProviderDescriptor {
+  if (tier === 'offline') return { tier, loopback: true }
+  return { tier, loopback: isLoopback(baseUrl) }
+}
 
 export interface TierSkip {
   tier: Exclude<ProviderTier, 'offline'>
@@ -28,7 +46,7 @@ export interface TierSkip {
 }
 
 export type ChainEvent =
-  | { type: 'tier'; tier: ProviderTier; model?: string; skipped: TierSkip[] }
+  | { type: 'tier'; tier: ProviderTier; provider: ProviderDescriptor; model?: string; skipped: TierSkip[] }
   | { type: 'firstToken'; tier: Exclude<ProviderTier, 'offline'>; msFromRequest: number; msFromTurn: number }
   | { type: 'token'; value: string }
 
@@ -150,7 +168,7 @@ async function* runAttempt(
       return false
     }
     const firstAt = now()
-    yield { type: 'tier', tier: attempt.tier, model: attempt.model, skipped: [...skipped] }
+    yield { type: 'tier', tier: attempt.tier, provider: describeProvider(attempt.tier, attempt.apiBaseUrl), model: attempt.model, skipped: [...skipped] }
     yield {
       type: 'firstToken',
       tier: attempt.tier,
@@ -236,5 +254,5 @@ export async function* streamWithFallback(options: ChainOptions): AsyncGenerator
     skipped.push({ tier: 'harbor', reason: HARBOR_UNLINKED })
   }
 
-  yield { type: 'tier', tier: 'offline', skipped: [...skipped] }
+  yield { type: 'tier', tier: 'offline', provider: describeProvider('offline'), skipped: [...skipped] }
 }

@@ -43,6 +43,11 @@ export function isLoopbackUrl(url: string): boolean {
   }
 }
 
+/** Same check as isLoopbackUrl, named for the agent/tools seam (register file tools only when true). */
+export function isLoopback(baseUrl: string): boolean {
+  return isLoopbackUrl(baseUrl)
+}
+
 /** Configured base URL wins; empty means the backend default. */
 export function resolveLocalBaseUrl(backend: LocalBackend, configured: string): string {
   const trimmed = configured.trim()

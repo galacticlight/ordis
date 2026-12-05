@@ -60,8 +60,13 @@ export function chatCompletionsBody(options: StreamChatOptions): Record<string, 
   return body
 }
 
-/** Keyless local servers (llama.cpp, MLX-LM, Ollama) get no Authorization header at all. */
-export function requestHeaders(apiKey: string): Record<string, string> {
+/**
+ * Shared request headers for every OpenAI-compatible call (chat, /models, health).
+ * A missing or whitespace-only key omits Authorization entirely, so the request
+ * never sends `Bearer ` (needed by keyless llama.cpp / MLX-LM / Ollama, and by
+ * streamChatEvents on the tools branch).
+ */
+export function chatHeaders(apiKey: string): Record<string, string> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
   if (apiKey.trim()) headers.Authorization = `Bearer ${apiKey}`
   return headers
@@ -82,7 +87,7 @@ export async function* streamChatCompletion(
   const endpoint = chatCompletionsUrl(options.apiBaseUrl)
   const response = await fetchImpl(endpoint, {
     method: 'POST',
-    headers: requestHeaders(options.apiKey),
+    headers: chatHeaders(options.apiKey),
     body: JSON.stringify(chatCompletionsBody(options)),
     signal: options.signal
   })

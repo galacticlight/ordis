@@ -1,8 +1,9 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { afterEach, describe, expect, it } from 'vitest'
-import { HARBOR_UNLINKED, pickLocalModel, streamWithFallback, type ChainEvent, type ChainOptions } from '@shared/llm/chain'
+import { HARBOR_UNLINKED, describeProvider, pickLocalModel, streamWithFallback, type ChainEvent, type ChainOptions } from '@shared/llm/chain'
 import {
   LOCAL_BACKEND_BASE_URLS,
+  isLoopback,
   isLoopbackUrl,
   localSettingsFromEnv,
   normalizeLocalSettings,
@@ -10,7 +11,8 @@ import {
   resolveLocalBaseUrl
 } from '@shared/llm/localEndpoint'
 import { LOCAL_PROFILES, thinkingOffBody } from '@shared/llm/localProfiles'
-import { requestHeaders } from '@shared/llm/openaiCompatible'
+import { chatHeaders } from '@shared/llm/openaiCompatible'
+import { health, listModels } from '@shared/llm/provider'
 import { DEFAULT_SETTINGS } from '@shared/types'
 
 // G1 fallback chain: local keyless -> Harbor -> offline. Every server here is a 127.0.0.1 mock;
@@ -355,9 +357,14 @@ describe('local endpoint config', () => {
     expect(localSettingsFromEnv({ ORDIS_LOCAL_PROFILE: 'huge' }, d).localProfile).toBe('m1-16gb')
   })
 
-  it('keyless requests carry no Authorization header', () => {
-    expect(requestHeaders('')).toEqual({ 'Content-Type': 'application/json' })
-    expect(requestHeaders('k').Authorization).toBe('Bearer k')
+  it('chatHeaders omits Authorization entirely when the key is empty or whitespace', () => {
+    for (const key of ['', '  ', '\t\n']) {
+      const headers = chatHeaders(key)
+      expect(headers).toEqual({ 'Content-Type': 'application/json' })
+      expect(Object.hasOwn(headers, 'Authorization')).toBe(false)
+      expect(JSON.stringify(headers)).not.toMatch(/Bearer/)
+    }
+    expect(chatHeaders('k')).toEqual({ 'Content-Type': 'application/json', Authorization: 'Bearer k' })
   })
 })
 
@@ -395,5 +402,102 @@ describe('local model profiles (G13)', () => {
     await collect(options({ local: { baseUrl: local.base, backend: 'llamacpp' } }))
     const body = JSON.parse(local.seen.find((s) => s.path.endsWith('/chat/completions'))!.body)
     expect(body).toMatchObject({ model: 'whatever.gguf', stream: true, chat_template_kwargs: { enable_thinking: false } })
+  })
+})
+
+describe('isLoopback and provider descriptor (agent/tools seam)', () => {
+  it('isLoopback reuses the localEndpoint loopback check', () => {
+    expect(isLoopback('http://127.0.0.1:9931/v1')).toBe(true)
+    expect(isLoopback('http://localhost:11434/v1')).toBe(true)
+    expect(isLoopback('http://[::1]:8080/v1')).toBe(true)
+    expect(isLoopback('https://api.x.ai/v1')).toBe(false)
+    expect(isLoopback('http://192.168.1.2:8080/v1')).toBe(false)
+    expect(isLoopback('http://user:pw@127.0.0.1/v1')).toBe(false)
+    expect(isLoopback('http://127.0.0.1.evil.com/v1')).toBe(false)
+    expect(isLoopback('file:///etc/passwd')).toBe(false)
+    expect(isLoopback('not a url')).toBe(false)
+    for (const url of [
+      'http://127.0.0.1:8080/v1',
+      'https://api.x.ai/v1',
+      'http://user:pw@127.0.0.1/v1',
+      'not a url'
+    ]) {
+      expect(isLoopback(url)).toBe(isLoopbackUrl(url))
+    }
+  })
+
+  it('describeProvider: offline is always loopback; harbor follows its URL; local follows its URL', () => {
+    expect(describeProvider('offline')).toEqual({ tier: 'offline', loopback: true })
+    expect(describeProvider('offline', 'https://api.x.ai/v1')).toEqual({ tier: 'offline', loopback: true })
+    expect(describeProvider('harbor', 'https://api.x.ai/v1')).toEqual({ tier: 'harbor', loopback: false })
+    expect(describeProvider('harbor', 'http://127.0.0.1:9999/v1')).toEqual({ tier: 'harbor', loopback: true })
+    expect(describeProvider('local', 'http://127.0.0.1:9931/v1')).toEqual({ tier: 'local', loopback: true })
+    expect(describeProvider('local', 'https://example.com/v1')).toEqual({ tier: 'local', loopback: false })
+  })
+
+  it('chain exposes provider.loopback true on a local win', async () => {
+    const local = await serve(openAiMock(['ok']))
+    const r = await collect(options({ local: { baseUrl: local.base } }))
+    const tier = r.events.find((e) => e.type === 'tier')
+    expect(tier).toMatchObject({ type: 'tier', tier: 'local', provider: { tier: 'local', loopback: true } })
+  })
+
+  it('chain exposes provider.loopback false when the active tier is Harbor on a non-loopback URL', async () => {
+    const rec = recordingFetch()
+    // local down; Harbor base is xAI but fetch is stubbed so no off-machine call is made
+    const harborFetch: typeof fetch = ((input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (url.includes('api.x.ai')) {
+        const body = 'data: {"choices":[{"delta":{"content":"cloud"}}]}\n\ndata: [DONE]\n\n'
+        return Promise.resolve(
+          new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+        )
+      }
+      return rec.fetchImpl(input, init)
+    }) as typeof fetch
+    const r = await collect(
+      options({
+        local: { baseUrl: await deadBase() },
+        harbor: { apiBaseUrl: 'https://api.x.ai/v1', apiKey: 'k' },
+        fetchImpl: harborFetch
+      })
+    )
+    expect(r.tier).toBe('harbor')
+    const tier = r.events.find((e) => e.type === 'tier')
+    expect(tier).toMatchObject({ type: 'tier', tier: 'harbor', provider: { tier: 'harbor', loopback: false } })
+  })
+
+  it('chain exposes provider.loopback true on the offline fallback', async () => {
+    const r = await collect(options({ local: { enabled: false } }))
+    const tier = r.events.find((e) => e.type === 'tier')
+    expect(tier).toMatchObject({ type: 'tier', tier: 'offline', provider: { tier: 'offline', loopback: true } })
+  })
+})
+
+describe('chatHeaders on /models (listModels and health)', () => {
+  it('sends no Authorization header when the key is empty or whitespace', async () => {
+    const auths: string[] = []
+    const local = await serve((req, res) => {
+      auths.push(String(req.headers.authorization ?? ''))
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end('{"data":[{"id":"m"}]}')
+    })
+    const fetchImpl = globalThis.fetch
+    expect(await listModels(local.base, '', fetchImpl)).toEqual(['m'])
+    expect(await listModels(local.base, '  ', fetchImpl)).toEqual(['m'])
+    const ok = await health(local.base, '', fetchImpl)
+    expect(ok.ok).toBe(true)
+    expect(auths.every((a) => a === '')).toBe(true)
+  })
+
+  it('sends Bearer when a key is stored', async () => {
+    let auth = ''
+    const local = await serve((req, res) => {
+      auth = String(req.headers.authorization ?? '')
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end('{"data":[]}')
+    })
+    await health(local.base, 'stored-key', globalThis.fetch)
+    expect(auth).toBe('Bearer stored-key')
   })
 })

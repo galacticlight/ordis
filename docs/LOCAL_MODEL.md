@@ -16,8 +16,10 @@ Code: `src/shared/llm/chain.ts`, `src/shared/llm/localEndpoint.ts`, `src/shared/
 | MLX-LM `mlx_lm.server` | `mlx` | `http://127.0.0.1:8080/v1` | mlx_lm/SERVER.md:23 |
 | Ollama | `ollama` | `http://127.0.0.1:11434/v1` | ollama docs/api/openai-compatibility.mdx:51 |
 
-Example (16 GB M1 default profile): `llama-server -hf ggml-org/Qwen3.5-4B-GGUF --host 127.0.0.1 -c 8192`, or `ollama pull qwen3.5:4b`.
+Example (16 GB M1 default profile): `llama-server -hf ggml-org/Qwen3.5-4B-GGUF --host 127.0.0.1 -c 8192 --jinja`, or `ollama pull qwen3.5:4b`.
 Bind to `127.0.0.1`, not `0.0.0.0`.
+
+Tool calls (G2) need `--jinja`. The llama.cpp server README section "Tool call support" (POST `/v1/chat/completions`) says: "OpenAI-style function calling is supported with the `--jinja` flag (and may require a `--chat-template-file` override to get the right tool-use compatible Jinja template; worst case, `--chat-template chatml` may also work)." (tools/server/README.md:1541-1543, copy in `/workspace/ordis-research/local-inference/refs/llama-server-README.md`). The same README's flag table currently lists `--jinja` as default: enabled (line 240). Pass `--jinja` explicitly so a default change would not silently drop tool parsing. The Anthropic Messages section of the same README also says "Tool use requires `--jinja` flag" (line 1851).
 
 ## Config (settings.json in Ordis userData, or env)
 | Setting | Env | Default | Meaning |
