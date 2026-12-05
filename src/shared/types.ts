@@ -82,5 +82,7 @@ export interface PublicSettings {
   chatterFrequency: number
   voiceOutEnabled: boolean
   voiceInEnabled: boolean
+  /** G6 release gate (src/shared/voice/policy.ts). False: voice-in UI stays hidden and locked. */
+  voiceInReleased: boolean
   hasApiKey: boolean
 }

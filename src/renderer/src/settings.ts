@@ -13,6 +13,8 @@ const alwaysOnTop = document.getElementById('alwaysOnTop') as HTMLInputElement
 const clickThroughIdle = document.getElementById('clickThroughIdle') as HTMLInputElement
 const captionsEnabled = document.getElementById('captionsEnabled') as HTMLInputElement
 const voiceOutEnabled = document.getElementById('voiceOutEnabled') as HTMLInputElement
+const voiceInRow = document.getElementById('voiceInRow') as HTMLLabelElement
+const voiceInEnabled = document.getElementById('voiceInEnabled') as HTMLInputElement
 const keyStatus = document.getElementById('key-status') as HTMLParagraphElement
 const note = document.getElementById('note') as HTMLParagraphElement
 const saveBtn = document.getElementById('save') as HTMLButtonElement
@@ -63,6 +65,9 @@ async function load(): Promise<void> {
   clickThroughIdle.checked = s.clickThroughIdle
   captionsEnabled.checked = s.captionsEnabled
   voiceOutEnabled.checked = s.voiceOutEnabled
+  // G6: the push-to-talk toggle only appears once the Operator releases voice-in.
+  voiceInRow.hidden = !s.voiceInReleased
+  voiceInEnabled.checked = s.voiceInEnabled
   apiKey.value = ''
   keyStatus.textContent = describeKey(s)
   syncClearControl(s)
@@ -75,7 +80,8 @@ saveBtn.addEventListener('click', async () => {
     alwaysOnTop: alwaysOnTop.checked,
     clickThroughIdle: clickThroughIdle.checked,
     captionsEnabled: captionsEnabled.checked,
-    voiceOutEnabled: voiceOutEnabled.checked
+    voiceOutEnabled: voiceOutEnabled.checked,
+    voiceInEnabled: voiceInEnabled.checked
   }
   const typed = apiKey.value.trim()
   if (typed) {

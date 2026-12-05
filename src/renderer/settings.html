@@ -51,6 +51,9 @@
         Captions
       </label>
       <label class="check"><input id="voiceOutEnabled" type="checkbox" checked /> Steward TTS (uncheck to mute)</label>
+      <label class="check" id="voiceInRow" hidden>
+        <input id="voiceInEnabled" type="checkbox" /> Push-to-talk (hold Option or the mic button; on-device whisper.cpp + Silero VAD)
+      </label>
       <p class="hint">Mute never clears Harbor or Operator memory. You can also say “mute yourself” or “unmute”.</p>
       <p class="hint">
         Operator: packaged Kokoro <code>am_michael</code> q8 (Apache weights) plus radio path, espeak-ng fallback. No first-run model download when extras are vendored. Voice-in stays off until

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeImage, powerMonitor, session, Tray, screen, shell, type NativeImage, type Session } from 'electron'
+import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeImage, powerMonitor, session, systemPreferences, Tray, screen, shell, type NativeImage, type Session } from 'electron'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -20,6 +20,10 @@ import { isHabitatRequestAllowed, overlayContentSecurityPolicy, type HabitatAllo
 import { isOverHit, isOverWindow } from '../shared/overlay/hitTest'
 import { resolvePreload } from './preloadPath'
 import { overlayPageUrl, resolveMercuryFlag } from './overlayUrl'
+import { effectiveVoiceIn, micPermissionAllowed } from '../shared/voice/policy'
+import { createVoiceIn } from './voice/voiceIn'
+import { createSileroVad, findSileroModel } from './voice/sileroVad'
+import { createWhisperStt, findWhisperCli, findWhisperModel } from './voice/whisperCpp'
 
 let overlay: BrowserWindow | null = null
 let settingsWin: BrowserWindow | null = null
@@ -34,6 +38,39 @@ let hoverArmed = true
 let cursorPoll: ReturnType<typeof setInterval> | null = null
 let pendingGreeting = ''
 const voiceGate = createVoiceGate()
+
+function packagedResources(): string | undefined {
+  return typeof process.resourcesPath === 'string' && process.resourcesPath.length > 0 ? process.resourcesPath : undefined
+}
+
+// G6 push-to-talk. Dormant while VOICE_IN_RELEASED is false (src/shared/voice/policy.ts).
+const voiceIn = createVoiceIn({
+  voiceInSetting: () => settings.voiceInEnabled,
+  loadVad: async () => {
+    const model = findSileroModel(packagedResources(), app.getPath('userData'))
+    if (!model) return null
+    try {
+      return await createSileroVad(model)
+    } catch (error) {
+      console.error('Ordis voice-in: Silero VAD failed to load', error)
+      return null
+    }
+  },
+  loadStt: () => {
+    const bin = findWhisperCli(packagedResources())
+    const model = findWhisperModel(packagedResources(), app.getPath('userData'))
+    if (!bin || !model) return null
+    return createWhisperStt({ bin, model, scratchDir: join(app.getPath('userData'), 'voice-in-scratch') })
+  },
+  onStatus: (status) => sendOverlay('ordis:status', status),
+  onCaption: (text) => {
+    for (const chunk of streamText(text)) sendOverlay('ordis:chunk', chunk)
+  },
+  onTranscript: async (text) => {
+    sendOverlay('ordis:heard', text)
+    await runChat(text)
+  }
+})
 
 function captionAndSpeak(text: string): void {
   const full = guardOutgoing(text)
@@ -71,7 +108,18 @@ function pinHabitatSession(): Session {
     return ses
   }
   habitatPinned = true
-  ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
+  ses.setPermissionRequestHandler((wc, permission, callback, details) => {
+    const mediaTypes = (details as { mediaTypes?: string[] } | undefined)?.mediaTypes
+    callback(
+      micPermissionAllowed({
+        permission,
+        mediaTypes,
+        fromOverlay: Boolean(overlay && !overlay.isDestroyed() && wc === overlay.webContents),
+        voiceInEnabled: effectiveVoiceIn(settings.voiceInEnabled),
+        pttActive: voiceIn.isCapturing()
+      })
+    )
+  })
   ses.webRequest.onBeforeRequest((details, callback) => {
     const allowed = isHabitatRequestAllowed(details.url, habitatAllowOrigins())
     callback(allowed ? {} : { cancel: true })
@@ -213,6 +261,7 @@ function speak(text: string): void {
     const pcm = Buffer.from(result.pcm.buffer, result.pcm.byteOffset, result.pcm.byteLength)
     const speakers = startOsPlayback(result.pcm, result.sampleRate, app.getPath('userData'))
     if (!speakers) console.error('Ordis playback missed: native player unavailable')
+    else voiceIn.noteAudioStarted()
     sendOverlay('ordis:voice', { sampleRate: result.sampleRate, pcm, speakers })
   })
 }
@@ -432,7 +481,8 @@ function registerIpc(): void {
     if (typeof patch.captionsEnabled === 'boolean') next.captionsEnabled = patch.captionsEnabled
     if (typeof patch.chatterFrequency === 'number') next.chatterFrequency = patch.chatterFrequency
     if (typeof patch.voiceOutEnabled === 'boolean') next.voiceOutEnabled = patch.voiceOutEnabled
-    next.voiceInEnabled = false
+    // G6 release gate: stays false while VOICE_IN_RELEASED is false (src/shared/voice/policy.ts).
+    next.voiceInEnabled = effectiveVoiceIn(typeof patch.voiceInEnabled === 'boolean' ? patch.voiceInEnabled : next.voiceInEnabled)
     // Explicit clear unlinks Harbor without wiping other prefs; omitted apiKey leaves the stored key.
     if (patch.clearApiKey === true) next.apiKey = ''
     else if (typeof patch.apiKey === 'string') next.apiKey = patch.apiKey.trim()
@@ -480,6 +530,30 @@ function registerIpc(): void {
     speakGreetingIfDue()
   })
   ipcMain.handle('app:quit', () => app.quit())
+  const fromOverlay = (sender: Electron.WebContents): boolean =>
+    Boolean(overlay && !overlay.isDestroyed() && sender === overlay.webContents)
+  ipcMain.handle('voice:ptt-start', async (e) => {
+    if (!fromOverlay(e.sender) || !effectiveVoiceIn(settings.voiceInEnabled)) return false
+    if (process.platform === 'darwin') {
+      const status = systemPreferences.getMediaAccessStatus('microphone')
+      if (status !== 'granted') {
+        const granted = await systemPreferences.askForMediaAccess('microphone').catch(() => false)
+        if (!granted) return false
+      }
+    }
+    cancelTtsQueue()
+    return voiceIn.start()
+  })
+  ipcMain.on('voice:ptt-chunk', (e, chunk: unknown) => {
+    if (fromOverlay(e.sender)) voiceIn.chunk(chunk)
+  })
+  ipcMain.handle('voice:ptt-end', async (e) => {
+    if (!fromOverlay(e.sender)) return
+    await voiceIn.end()
+  })
+  ipcMain.handle('voice:ptt-cancel', (e) => {
+    if (fromOverlay(e.sender)) voiceIn.cancel()
+  })
 }
 
 app.commandLine.appendSwitch('enable-transparent-visuals')
