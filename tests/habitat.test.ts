@@ -1352,10 +1352,10 @@ describe('regex router: reminder list, cancel, and snooze still work', () => {
   })
 })
 
-describe('finding: "forget about the reminder to call mom" (pre-existing forget needle, not caused by this branch)', () => {
-  it('does not delete unrelated likes or facts', () => {
-    const memory = createMemory({ likes: ['tea'], facts: { birthday: 'March 1' }, notes: ['dock at dusk'] })
-    expect(isForgetQuery('forget about the reminder to call mom')).toBe(true)
+describe('forget-delete safety: "forget about the reminder to call mom" (QA F-2)', () => {
+  it('cancels the named reminder and does not delete likes, facts, or a same-named note', () => {
+    const memory = createMemory({ likes: ['tea'], facts: { birthday: 'March 1' }, notes: ['call mom', 'dock at dusk'] })
+    expect(isForgetQuery('forget about the reminder to call mom')).toBe(false)
     const turn = handleHabitatTurn({
       text: 'forget about the reminder to call mom',
       memory,
@@ -1365,19 +1365,18 @@ describe('finding: "forget about the reminder to call mom" (pre-existing forget 
     expect(turn.handled).toBe(true)
     expect(turn.memory.likes).toEqual(['tea'])
     expect(turn.memory.facts.birthday).toBe('March 1')
-    expect(turn.memory.notes).toEqual(['dock at dusk'])
-    // The reminder task itself is not cancelled by this phrase (forget only edits memory).
-    expect(turn.tasks).toHaveLength(1)
-    expect(turn.tasks[0]?.prompt).toBe('call mom')
+    expect(turn.memory.notes).toEqual(['call mom', 'dock at dusk'])
+    expect(turn.tasks).toEqual([])
+    expect(turn.reply.toLowerCase()).toMatch(/cancel/)
   })
 
-  it('finding (pre-existing, not caused by this branch): a note whose text is a substring of the forget needle is still cleared', () => {
+  it('does not treat the phrase as a memory delete even if called directly', () => {
     const memory = createMemory({ likes: ['tea'], notes: ['call mom'] })
     const result = forgetFromUtterance(memory, 'forget about the reminder to call mom')
+    expect(result.removed).toEqual([])
+    expect(result.disposition).toBe('none')
+    expect(result.memory.notes).toEqual(['call mom'])
     expect(result.memory.likes).toEqual(['tea'])
-    // Needle is "reminder to call mom", which contains "call mom". extractForgetNeedle was not changed here.
-    expect(result.removed).toContain('call mom')
-    expect(result.memory.notes).not.toContain('call mom')
   })
 })
 

@@ -1,14 +1,22 @@
 import type { OperatorMemory } from '../types'
 import {
+  forgetConfirmPrompt,
   forgetFromUtterance,
   forgetReply,
+  forgetTaskTarget,
+  handleForgetConfirmTurn,
   ingestOperatorUtterance,
   foldApostrophes,
   isDontLetMeForget,
   isForgetQuery,
+  isForgetTaskQuery,
   isRecallQuery,
+  isUndoForgetQuery,
   memoryChanged,
-  recallSpeech
+  recallSpeech,
+  undoForgetReply,
+  undoLastForget,
+  type PendingForgetConfirm
 } from '../memory/operatorMemory'
 import { harborLinkCue } from '../harborCue'
 import { isHelpQuery } from './helpQuery'
@@ -51,6 +59,8 @@ export interface HabitatTurnInput {
   voiceOutEnabled?: boolean
   /** Harbor linked when a key is stored; inventory never prints the key. */
   hasApiKey?: boolean
+  /** Pending forget-confirm from a previous turn (weak or ambiguous needle). */
+  pendingForget?: PendingForgetConfirm
 }
 
 export interface HabitatTurn {
@@ -62,6 +72,8 @@ export interface HabitatTurn {
   voiceOutEnabled?: boolean
   /** When true, main clears in-memory chat history and history.json (memory.json untouched). */
   clearHistory?: boolean
+  /** Set or cleared when a forget needs confirmation, is confirmed, or is rejected. */
+  pendingForget?: PendingForgetConfirm
 }
 
 export type TaskClockIo = {
@@ -293,7 +305,7 @@ function extractPrompt(text: string): string {
   let remainder = clean(foldApostrophes(text))
   remainder = remainder.replace(/^(?:please\s+)?(?:set\s+(?:a\s+)?)?(?:timer|reminder)s?(?:\s+for)?\s*/i, '')
   remainder = remainder.replace(/^(?:please\s+)?(?:remind\s+me)\s*/i, '')
-  remainder = remainder.replace(/^(?:(?:do\s+not|don'?t)\s+let\s+me\s+forget(?:\s+to)?)\s*/i, '')
+  remainder = remainder.replace(/^(?:please\s+)?(?:(?:do\s+not|don'?t|never)\s+let\s+me\s+forget(?:\s+to)?)\s*/i, '')
   return finalizePrompt(remainder)
 }
 
@@ -316,7 +328,7 @@ const NAMED_CANCEL_RE =
   /\b(?:cancel|never mind|nevermind)\s+(?:the\s+)?(?!all\b)(.+?)\s+(?:timer|reminder)s?\b/i
 
 export function isCancelQuery(text: string): boolean {
-  return BARE_CANCEL_RE.test(text) || NAMED_CANCEL_RE.test(text)
+  return BARE_CANCEL_RE.test(text) || NAMED_CANCEL_RE.test(text) || isForgetTaskQuery(text)
 }
 
 export function isListQuery(text: string): boolean {
@@ -617,6 +629,11 @@ function wantsCancelAll(text: string): boolean {
 }
 
 function cancelName(text: string): string | undefined {
+  const forgetTarget = forgetTaskTarget(text)
+  if (forgetTarget) {
+    if (!forgetTarget.name || /^(?:all|the|a|an|my|this|that)$/i.test(forgetTarget.name)) return undefined
+    return forgetTarget.name
+  }
   const named = NAMED_CANCEL_RE.exec(text)
   if (!named?.[1]) return undefined
   const needle = clean(named[1]).replace(/^(?:the|a|an|my|this|that)\s+/i, '')
@@ -921,6 +938,31 @@ export function handleHabitatTurn(input: HabitatTurnInput): HabitatTurn {
   const makeId = input.id ?? (() => `task-${now}-${Math.random().toString(16).slice(2, 10)}`)
   const voiceOutEnabled = input.voiceOutEnabled !== false
   const hasApiKey = input.hasApiKey === true
+
+  if (input.pendingForget && input.pendingForget.candidates.length > 0) {
+    const confirm = handleForgetConfirmTurn(text, memory, input.pendingForget, now)
+    if (confirm.handled) {
+      return {
+        handled: true,
+        memory: confirm.memory,
+        tasks,
+        reply: confirm.reply,
+        pendingForget: confirm.pending
+      }
+    }
+    // A different command drops the pending confirm and is handled below (nothing was forgotten).
+  }
+
+  if (isUndoForgetQuery(text)) {
+    const undone = undoLastForget(memory, now)
+    return {
+      handled: true,
+      memory: undone.memory,
+      tasks,
+      reply: undoForgetReply(undone.restored),
+      pendingForget: undefined
+    }
+  }
 
   if (isClearHistoryQuery(text)) {
     return { handled: true, memory, tasks, reply: CLEAR_HISTORY_REPLY, clearHistory: true }
@@ -1229,12 +1271,22 @@ export function handleHabitatTurn(input: HabitatTurnInput): HabitatTurn {
   }
 
   if (isForgetQuery(text)) {
-    const result = forgetFromUtterance(memory, text)
+    const result = forgetFromUtterance(memory, text, now)
+    if (result.disposition === 'needs-confirm') {
+      return {
+        handled: true,
+        memory,
+        tasks,
+        reply: forgetConfirmPrompt(result.candidates),
+        pendingForget: { needle: result.needle, candidates: result.candidates, utterance: text }
+      }
+    }
     return {
       handled: true,
       memory: result.memory,
       tasks,
-      reply: forgetReply(result.removed)
+      reply: forgetReply(result.removed),
+      pendingForget: undefined
     }
   }
 
