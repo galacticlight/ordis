@@ -5,7 +5,9 @@
  * a platform espeak-ng binary (+ dylibs/data on mac/linux). Do not commit the blobs.
  * darwin-arm64 (and other non-x86 packs) ship q8 only (onnx/model_quantized.onnx).
  * x86 packs also include fp32 (onnx/model.onnx), required where ORT's AMX int8 path
- * corrupts q8. Arch comes from ORDIS_VENDOR_ARCH, otherwise process.arch.
+ * corrupts q8. Arch comes from explicit ORDIS_VENDOR_ARCH, or from the
+ * electron-builder target arch at pack time — never from process.arch, so an
+ * x64 cross-pack on an arm64 Mac cannot silently ship q8 only.
  */
 
 const { execFileSync, spawnSync } = require("node:child_process")
@@ -44,16 +46,52 @@ function isX86Arch(arch) {
   return arch === "x64" || arch === "ia32" || arch === "x32"
 }
 
-/** Pack arch: ORDIS_VENDOR_ARCH wins so a darwin-arm64 CI job stays q8-only. */
-function resolveVendorArch(env = process.env, fallback = process.arch) {
+/**
+ * Arch for a standalone vendor run (`node scripts/vendorVoiceExtras.cjs`).
+ * Requires ORDIS_VENDOR_ARCH — never falls back to process.arch.
+ */
+function resolveVendorArch(env = process.env) {
   const pinned = typeof env.ORDIS_VENDOR_ARCH === "string" ? env.ORDIS_VENDOR_ARCH.trim() : ""
-  return pinned || fallback
+  if (pinned) return pinned
+  throw new Error(
+    "Kokoro vendor arch is unset. Set ORDIS_VENDOR_ARCH (arm64, x64, ia32) or pack with electron-builder so beforePack can use the target arch. Refusing to default to process.arch (an arm64 Mac would silently ship q8-only into an x64 pack)."
+  )
+}
+
+/** Map electron-builder context.arch (enum number or name) to a Node-style arch string. */
+function electronBuilderArchName(arch) {
+  if (typeof arch === "number" && Number.isInteger(arch)) {
+    const names = { 0: "ia32", 1: "x64", 2: "armv7l", 3: "arm64" }
+    if (names[arch]) return names[arch]
+  }
+  if (typeof arch === "string") {
+    const name = arch.trim().toLowerCase()
+    if (name === "x64" || name === "ia32" || name === "x32" || name === "arm64" || name === "arm" || name === "armv7l") {
+      return name
+    }
+  }
+  throw new Error(
+    `Unknown electron-builder pack arch: ${String(arch)}. Refusing to guess from process.arch.`
+  )
 }
 
 /** Files to vendor and pack for this CPU arch. q8 is always included; fp32 only on x86. */
-function kokoroFilesForArch(arch = process.arch) {
+function kokoroFilesForArch(arch) {
+  if (!arch) {
+    throw new Error("kokoroFilesForArch requires an explicit arch (builder target or ORDIS_VENDOR_ARCH)")
+  }
   if (isX86Arch(arch)) return [...KOKORO_COMMON_FILES, KOKORO_FP32_FILE]
   return [...KOKORO_COMMON_FILES]
+}
+
+/** x64/ia32 packs must include fp32. Arm64 may omit it. Throws — does not fetch. */
+function assertX86Fp32Present(arch, modelDir = MODEL_DIR) {
+  if (!isX86Arch(arch)) return
+  const fp32Dest = join(modelDir, KOKORO_FP32_FILE)
+  if (existsSync(fp32Dest) && statSync(fp32Dest).size > 0) return
+  throw new Error(
+    `Kokoro fp32 (${KOKORO_FP32_FILE}) is required for a ${arch} pack but is missing at ${fp32Dest}. Refusing to pack q8-only into an x86 target.`
+  )
 }
 
 function log(message) {
@@ -118,6 +156,7 @@ async function vendorKokoro(arch = resolveVendorArch()) {
     unlinkSync(fp32Dest)
     log(`drop ${KOKORO_FP32_FILE} (not packed on ${arch})`)
   }
+  assertX86Fp32Present(arch)
 }
 
 function systemLib(path) {
@@ -294,8 +333,11 @@ async function main() {
 module.exports = {
   KOKORO_COMMON_FILES,
   KOKORO_FP32_FILE,
+  MODEL_DIR,
   isX86Arch,
   resolveVendorArch,
+  electronBuilderArchName,
+  assertX86Fp32Present,
   kokoroFilesForArch,
   vendorKokoro
 }

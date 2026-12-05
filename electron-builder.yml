@@ -29,6 +29,7 @@ win:
 asar: true
 asarUnpack:
   - '**/*.node'
+beforePack: scripts/beforePack.cjs
 afterPack: scripts/afterPack.cjs
 
 extraResources:
