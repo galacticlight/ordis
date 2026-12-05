@@ -7,39 +7,8 @@
 export type Vec3 = { x: number; y: number; z: number }
 
 export const MERCURY_BALL_COUNT = 5
-export const MERCURY_FIELD_THRESHOLD_DEFAULT = 0.42
 export const MERCURY_RIPPLE_DISPLACE_DEFAULT = 0.055
 export const MERCURY_SMOOTH_K_DEFAULT = 0.06
-
-/** Wyvill metaball kernel: (1-(r/R)^2)^3 inside the support, else 0. */
-export function metaballKernel(r: number, radius: number): number {
-  if (radius <= 0) return 0
-  const t = r / radius
-  if (t >= 1) return 0
-  const u = 1 - t * t
-  return u * u * u
-}
-
-export function sampleMetaballField(
-  px: number,
-  py: number,
-  pz: number,
-  balls: readonly { x: number; y: number; z: number; radius: number }[]
-): number {
-  let sum = 0
-  for (const ball of balls) {
-    const dx = px - ball.x
-    const dy = py - ball.y
-    const dz = pz - ball.z
-    sum += metaballKernel(Math.hypot(dx, dy, dz), ball.radius)
-  }
-  return sum
-}
-
-/** Approximate implicit SDF: positive outside the blob. */
-export function fieldToSdf(field: number, threshold = MERCURY_FIELD_THRESHOLD_DEFAULT): number {
-  return threshold - field
-}
 
 /** IQ quadratic smooth-min; conservative for valid input SDFs (fattens the blend). */
 export function smoothMinQuadratic(a: number, b: number, k: number): number {

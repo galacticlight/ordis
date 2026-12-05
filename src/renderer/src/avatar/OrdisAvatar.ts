@@ -68,7 +68,6 @@ export const MOTION = {
   mercuryRestore: 1.6,
   mercuryNoiseSpeed: 0.055,
   mercuryBounds: 0.18,
-  mercuryThreshold: 0.42,
   mercuryRippleDisplace: 0.055,
   mercurySmoothK: 0.06,
   mercurySteps: 56,
@@ -657,7 +656,6 @@ export class OrdisAvatar {
     uniforms.uTime!.value = t
     uniforms.uPulse!.value = pulse
     uniforms.uIdleMul!.value = idleMul
-    uniforms.uThreshold!.value = MOTION.mercuryThreshold
     uniforms.uNoiseAmt!.value = MOTION.idleMicroCaustic * idleMul * (this.status === 'speaking' ? 1.35 : 0.85)
     uniforms.uRippleDisplace!.value = MOTION.mercuryRippleDisplace
     uniforms.uSmoothK!.value = MOTION.mercurySmoothK

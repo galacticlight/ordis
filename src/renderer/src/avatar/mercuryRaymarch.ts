@@ -2,7 +2,7 @@
  * Raymarched implicit mercury volume. Spike path only; default avatar stays mesh.
  */
 import * as THREE from 'three'
-import { MERCURY_FIELD_THRESHOLD_DEFAULT, MERCURY_RIPPLE_DISPLACE_DEFAULT, MERCURY_SMOOTH_K_DEFAULT } from './mercuryField'
+import { MERCURY_RIPPLE_DISPLACE_DEFAULT, MERCURY_SMOOTH_K_DEFAULT } from './mercuryField'
 
 export const MERCURY_VOLUME_SIZE = 0.88
 export const MERCURY_MAX_STEPS = 72
@@ -23,7 +23,6 @@ uniform vec4 uRipples[3];
 uniform float uTime;
 uniform float uPulse;
 uniform float uIdleMul;
-uniform float uThreshold;
 uniform float uNoiseAmt;
 uniform float uRippleDisplace;
 uniform float uSmoothK;
@@ -211,7 +210,6 @@ export function createMercuryVolume(envMap: THREE.Texture | null = null): THREE.
       uTime: { value: 0 },
       uPulse: { value: 1 },
       uIdleMul: { value: 1 },
-      uThreshold: { value: MERCURY_FIELD_THRESHOLD_DEFAULT },
       uNoiseAmt: { value: 0.04 },
       uRippleDisplace: { value: MERCURY_RIPPLE_DISPLACE_DEFAULT },
       uSmoothK: { value: MERCURY_SMOOTH_K_DEFAULT },

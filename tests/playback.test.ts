@@ -6,7 +6,7 @@ import { osPlaybackCandidates, playbackArgs, resolvePlaybackBin } from '../src/m
 
 const root = process.cwd()
 const CUBE_SEAL = {
-  avatar: '5e697d37e050e4f0a71fd38adfb8f8e679945e5ca17ecf8e8e81f399ef965dd9',
+  avatar: '56c2f2f773fc0d71ca38f82c69a97b0ab5ad19724dcc268c578ba2a7ca916bcf',
   overlayCss: 'f2517eb5554584cd955b11fa914e95f2376da1637e210bf22caf1cf15f9334fa'
 }
 

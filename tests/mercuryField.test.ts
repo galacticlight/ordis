@@ -5,35 +5,14 @@ import { MOTION, OrdisAvatar, raymarchRippleAmp, rippleFadeEnvelope } from '../s
 import {
   curlNoise,
   defaultMercuryBalls,
-  fieldToSdf,
   hash01,
   integrateMercuryBall,
-  metaballKernel,
   rippleNormalDisplacement,
-  sampleMetaballField,
   sampleSmoothUnionSpheres,
   smoothMinQuadratic
 } from '../src/renderer/src/avatar/mercuryField'
 
 describe('mercury field kernels', () => {
-  it('metaball kernel is 1 at the center and 0 at/ beyond the support', () => {
-    expect(metaballKernel(0, 0.2)).toBeCloseTo(1, 8)
-    expect(metaballKernel(0.2, 0.2)).toBe(0)
-    expect(metaballKernel(0.3, 0.2)).toBe(0)
-    expect(metaballKernel(0.1, 0.2)).toBeGreaterThan(0)
-    expect(metaballKernel(0.1, 0.2)).toBeLessThan(1)
-  })
-
-  it('summed kernels rise between nearby balls (coalescence)', () => {
-    const a = { x: -0.04, y: 0, z: 0, radius: 0.1 }
-    const b = { x: 0.04, y: 0, z: 0, radius: 0.1 }
-    const midTwo = sampleMetaballField(0, 0, 0, [a, b])
-    const midOne = sampleMetaballField(0, 0, 0, [a])
-    expect(midTwo).toBeGreaterThan(midOne)
-    expect(fieldToSdf(midTwo, 0.42)).toBeLessThan(fieldToSdf(midOne, 0.42))
-    expect(fieldToSdf(0, 0.42)).toBe(0.42)
-  })
-
   it('ripple displacement is silent at birth and death and peaks mid-life', () => {
     expect(rippleNormalDisplacement(0.1, 0, 1, 1)).toBe(0)
     expect(rippleNormalDisplacement(0.1, 1, 1, 1)).toBe(0)
@@ -101,7 +80,6 @@ describe('mercury render-path toggle', () => {
     expect(MOTION.mercuryViscosity).toBeGreaterThan(MOTION.mercuryRestore)
     expect(MOTION.mercurySteps).toBeGreaterThan(MOTION.mercuryIdleSteps)
     expect(MOTION.mercuryIdleSteps).toBeGreaterThan(8)
-    expect(MOTION.mercuryThreshold).toBe(0.42)
     const src = readFileSync(join(process.cwd(), 'src/renderer/src/avatar/OrdisAvatar.ts'), 'utf8')
     expect(src).toContain('MOTION.mercuryViscosity')
     expect(src).toContain('MOTION.mercuryRippleDisplace')
