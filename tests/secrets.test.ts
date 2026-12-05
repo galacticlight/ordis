@@ -58,6 +58,6 @@ describe("secret packing", () => {
     expect(store).toContain("leftoverPlain")
     expect(store).toContain("scrubSecretDisk")
     expect(store).toMatch(/if \(leftoverPlain\(raw\)\)/)
-    expect(store).toMatch(/writeFileSync\(secretsFile\(\)/)
+    expect(store).toMatch(/writeFileAtomic\(secretsFile\(\)/)
   })
 })

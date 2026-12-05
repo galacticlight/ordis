@@ -1,7 +1,8 @@
 import { app, safeStorage } from 'electron'
 import { leftoverPlain, packSecret, scrubSecretDisk, unpackSecret, type SecretBox } from '../shared/secrets'
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { writeFileAtomic } from './atomicWrite'
 import {
   DEFAULT_SETTINGS,
   type AppSettings,
@@ -69,7 +70,7 @@ export function loadSettings(): AppSettings {
       const raw = JSON.parse(readFileSync(secretsFile(), 'utf8')) as Record<string, unknown>
       const secret = scrubSecretDisk(raw)
       if (leftoverPlain(raw)) {
-        writeFileSync(secretsFile(), JSON.stringify(secret, null, 2), 'utf8')
+        writeFileAtomic(secretsFile(), JSON.stringify(secret, null, 2), 0o600)
         try {
           chmodSync(secretsFile(), 0o600)
         } catch {
@@ -90,8 +91,8 @@ export function saveSettings(next: AppSettings): void {
   const packed = packSecret(next.apiKey, electronSecretBox())
   const publicBit = { ...next, apiKey: undefined, voiceInEnabled: false }
   delete (publicBit as { apiKey?: string }).apiKey
-  writeFileSync(settingsFile(), JSON.stringify(publicBit, null, 2), 'utf8')
-  writeFileSync(secretsFile(), JSON.stringify(packed, null, 2), 'utf8')
+  writeFileAtomic(settingsFile(), JSON.stringify(publicBit, null, 2))
+  writeFileAtomic(secretsFile(), JSON.stringify(packed, null, 2), 0o600)
   try {
     chmodSync(secretsFile(), 0o600)
   } catch {
@@ -126,7 +127,7 @@ export function loadMemory(): OperatorMemory {
 }
 
 export function saveMemory(memory: OperatorMemory): void {
-  writeFileSync(memoryFile(), serializeMemoryJson(memory), 'utf8')
+  writeFileAtomic(memoryFile(), serializeMemoryJson(memory))
 }
 
 function parseTaskDisk(raw: unknown): HabitatTask[] {
@@ -149,5 +150,5 @@ export function loadTasks(): HabitatTask[] {
 }
 
 export function saveTasks(tasks: HabitatTask[]): void {
-  writeFileSync(tasksFile(), JSON.stringify(tasks, null, 2), 'utf8')
+  writeFileAtomic(tasksFile(), JSON.stringify(tasks, null, 2))
 }
