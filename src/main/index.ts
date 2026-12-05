@@ -48,6 +48,7 @@ import { cancelTtsQueue, enqueueSynthesize, primePackagedEspeakEnv, ttsAvailable
 import { startOsPlayback } from './playback'
 import { createTaskClock, formatFireLine, handleHabitatTurn } from '../shared/habitat/tasks'
 import { answerClockQuery } from '../shared/habitat/clockQuery'
+import { setupNoticeText, shouldShowSetupNotice } from '../shared/setupNotice'
 import { setKokoroCache, warmupKokoro } from './kokoro'
 import { canSpeak, consumeGreeting, createVoiceGate, unlock } from '../shared/audio/voiceGate'
 import { isHabitatRequestAllowed, overlayContentSecurityPolicy, type HabitatAllowOrigins } from '../shared/security/habitatRequest'
@@ -73,6 +74,7 @@ let hitHover = false
 let hoverArmed = true
 let cursorPoll: ReturnType<typeof setInterval> | null = null
 let pendingGreeting = ''
+let setupNoticePending = false
 const voiceGate = createVoiceGate()
 
 function packagedResources(): string | undefined {
@@ -229,6 +231,25 @@ function speakGreetingIfDue(): void {
   speak(pendingGreeting)
 }
 
+/** The notice counts as shown once the Operator wakes the overlay (the caption is hidden while it idles). */
+function markSetupNoticeSeen(): void {
+  if (!setupNoticePending) return
+  setupNoticePending = false
+  settings = { ...settings, setupNoticeShown: true }
+  persist()
+}
+
+/** First launch with no tier: one caption (no speech, no new UI) saying what to set up. */
+async function maybeShowSetupNotice(): Promise<void> {
+  if (settings.setupNoticeShown || settings.apiKey.trim() || !settings.captionsEnabled) return
+  const localReachable = settings.localEnabled
+    ? (await probeLocal(resolveLocalBaseUrl(settings.localBackend, settings.localBaseUrl))).ok
+    : false
+  if (!shouldShowSetupNotice({ shown: settings.setupNoticeShown, hasApiKey: Boolean(settings.apiKey.trim()), localEnabled: settings.localEnabled, localReachable })) return
+  setupNoticePending = true
+  sendOverlay('ordis:chunk', { type: 'done', value: setupNoticeText() })
+}
+
 function setInteractive(next: boolean, opts?: { skipGreeting?: boolean }): void {
   if (interactive && !next) hoverArmed = false
   interactive = next
@@ -236,6 +257,7 @@ function setInteractive(next: boolean, opts?: { skipGreeting?: boolean }): void 
   applyClickThrough()
   sendOverlay('ordis:interactive', interactive)
   if (next) {
+    markSetupNoticeSeen()
     unlock(voiceGate)
     if (!opts?.skipGreeting) speakGreetingIfDue()
     if (overlay && !overlay.isDestroyed()) {
@@ -756,6 +778,7 @@ function registerIpc(): void {
     sendOverlay('ordis:settings', toPublicSettings(settings))
     habitatClock.restore(loadTasks())
     speakGreetingIfDue()
+    void maybeShowSetupNotice()
   })
   ipcMain.handle('app:quit', () => app.quit())
   const fromOverlay = (sender: Electron.WebContents): boolean =>

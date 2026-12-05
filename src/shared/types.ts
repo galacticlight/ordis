@@ -42,6 +42,8 @@ export interface OverlaySettings {
   agentToolsEnabled: boolean
   /** P2 (G3): folders the file tools may read. Default none = no file tools. Set only via the main-process folder dialog. */
   agentFileRoots: string[]
+  /** First-run setup notice (src/shared/setupNotice.ts) was seen. Persisted so it shows once. */
+  setupNoticeShown: boolean
 }
 
 export interface AppSettings extends LlmSettings, OverlaySettings {}
@@ -95,7 +97,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   voiceInEnabled: false,
   voiceInWhisperModel: DEFAULT_VOICE_IN_WHISPER_MODEL,
   agentToolsEnabled: false,
-  agentFileRoots: []
+  agentFileRoots: [],
+  setupNoticeShown: false
 }
 
 export const DEFAULT_MEMORY: OperatorMemory = {
