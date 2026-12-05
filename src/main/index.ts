@@ -371,7 +371,7 @@ function startRendererTimedPlayback(clip: SpeechPcm): PlayHandle {
   return {
     done,
     stop: () => {
-      sendOverlay('ordis:voice-stop')
+      sendOverlay('ordis:voice-stop', true)
       finish()
     }
   }
