@@ -1,5 +1,5 @@
-import { LlmError, streamChatCompletion, type ChatTurn, type StreamChatOptions } from './openaiCompatible'
-export { chatCompletionsBody, chatCompletionsUrl } from './openaiCompatible'
+import { chatHeaders, LlmError, streamChatCompletion, type ChatTurn, type StreamChatOptions } from './openaiCompatible'
+export { chatCompletionsBody, chatCompletionsUrl, chatHeaders } from './openaiCompatible'
 
 export interface ProviderHealth {
   ok: boolean
@@ -22,7 +22,7 @@ export async function listModels(
   fetchImpl: typeof fetch = globalThis.fetch
 ): Promise<string[]> {
   const response = await fetchImpl(`${normalizeBase(apiBaseUrl)}/models`, {
-    headers: { Authorization: `Bearer ${apiKey}` }
+    headers: chatHeaders(apiKey)
   })
   if (!response.ok) {
     throw new LlmError(`Model list failed (${response.status})`, response.status)
@@ -38,7 +38,7 @@ export async function health(
 ): Promise<ProviderHealth> {
   try {
     const response = await fetchImpl(`${normalizeBase(apiBaseUrl)}/models`, {
-      headers: { Authorization: `Bearer ${apiKey}` }
+      headers: chatHeaders(apiKey)
     })
     if (!response.ok) {
       return { ok: false, error: `Vocalizer health ${response.status}` }

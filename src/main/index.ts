@@ -9,12 +9,14 @@ import { canonicalReply, composeMessages, greeting, LiveCaptionGuard, newMessage
 import { loadPersonalityPack } from '../shared/personality/pack'
 import { guardOutgoing } from '../shared/personality/traps'
 import { ingestOperatorUtterance } from '../shared/memory/operatorMemory'
-import { health, streamChatCompletion, LlmError } from '../shared/llm/provider'
+import { health, LlmError } from '../shared/llm/provider'
+import { HARBOR_UNLINKED, streamWithFallback, type ProviderTier } from '../shared/llm/chain'
+import { normalizeLocalSettings, probeLocal, resolveLocalBaseUrl } from '../shared/llm/localEndpoint'
 import { createConfirmBroker } from '../shared/agent/confirmBroker'
 import { CONFIRM_TIMEOUT_MS } from '../shared/agent/confirmUi'
-import { describeProvider } from '../shared/agent/loopback'
+import { resolveAgentProvider } from '../shared/agent/provider'
 import { buildToolRegistry, selectChatMode } from '../shared/agent/toolset'
-import { isToolsRejected, runAgentTurn } from '../shared/agent/turn'
+import { runAgentTurn } from '../shared/agent/turn'
 import { loadMemory, loadSettings, loadTasks, saveMemory, saveSettings, saveTasks, toPublicSettings } from './store'
 import { PlaintextKeyRefused } from '../shared/secrets'
 import { cancelTtsQueue, enqueueSynthesize, primePackagedEspeakEnv, ttsAvailable } from './tts'
@@ -385,62 +387,100 @@ async function runChat(text: string): Promise<void> {
   history.push(newMessage('operator', trimmed))
   const config = { apiKey: settings.apiKey, apiBaseUrl: settings.apiBaseUrl }
   let full = ''
+  const speakCanned = (text: string): void => {
+    full = guardOutgoing(text)
+    sendOverlay('ordis:status', 'speaking')
+    for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
+    speak(full)
+  }
   try {
-    if (!settings.apiKey.trim() || !settings.apiBaseUrl.trim()) {
-      full = guardOutgoing(offlineReply(trimmed, config))
-      sendOverlay('ordis:status', 'speaking')
-      for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
-      speak(full)
-    } else {
-      sendOverlay('ordis:status', 'speaking')
-      const messages = composeMessages(memory, history.slice(0, -1), trimmed)
-      const live = new LiveCaptionGuard()
-      const prefix = { value: '' }
-      // G2: with agentToolsEnabled (default off) the model may call read-only tools; off = the original loop below.
-      let plain = selectChatMode(settings) === 'plain'
-      if (!plain) {
+    const messages = composeMessages(memory, history.slice(0, -1), trimmed)
+    const live = new LiveCaptionGuard()
+    const prefix = { value: '' }
+    let tier: ProviderTier | null = null
+    let harborFault: string | null = null
+    // G2: with agentToolsEnabled (default off) a tool-capable turn runs first; off = only the chain below, unchanged.
+    let plain = true
+    if (selectChatMode(settings) === 'agent') {
+      const target = await resolveAgentProvider(settings, OVERLAY_REASONING_EFFORT)
+      if (target && !abort.signal.aborted) {
+        plain = false
+        let started = false
         try {
           await runAgentTurn({
-            apiBaseUrl: settings.apiBaseUrl,
-            apiKey: settings.apiKey,
-            model: settings.model,
+            apiBaseUrl: target.apiBaseUrl,
+            apiKey: target.apiKey,
+            model: target.model,
             temperature: settings.temperature,
-            reasoningEffort: OVERLAY_REASONING_EFFORT,
+            reasoningEffort: target.reasoningEffort,
+            extraBody: target.extraBody,
             messages,
             registry: buildToolRegistry({
               snapshot: () => habitatClock.snapshot(),
               now: () => Date.now(),
-              // TODO(G1): use the Local Inference Engineer's active-provider descriptor once merged.
-              provider: describeProvider(settings.apiBaseUrl)
+              provider: target.provider
             }),
             confirm: ({ toolName, summary }) => confirmBroker.request(toolName, summary, CONFIRM_TIMEOUT_MS),
             signal: abort.signal,
             onText: (text) => {
+              if (!started) {
+                started = true
+                sendOverlay('ordis:status', 'speaking')
+              }
               for (const chunk of live.push(text)) sendOverlay('ordis:chunk', chunk)
               speakLiveDelta(live.text, prefix)
             },
             onToolStatus: (line) => sendOverlay('ordis:chunk', { type: 'status', value: line })
           })
         } catch (error) {
-          // Provider refused the request shape (probably `tools`): answer this turn on the plain path.
-          if (!isToolsRejected(error) || live.text !== '' || abort.signal.aborted) throw error
+          // Nothing shown yet (e.g. provider rejected `tools`, or the local server died): run the whole turn through the chain.
+          if (live.text !== '' || abort.signal.aborted) throw error
           plain = true
         }
       }
-      if (plain) {
-        for await (const token of streamChatCompletion({
+    }
+    if (plain) {
+      for await (const event of streamWithFallback({
+        local: {
+          enabled: settings.localEnabled,
+          backend: settings.localBackend,
+          profile: settings.localProfile,
+          baseUrl: settings.localBaseUrl,
+          model: settings.localModel
+        },
+        harbor: {
           apiBaseUrl: settings.apiBaseUrl,
           apiKey: settings.apiKey,
           model: settings.model,
-          temperature: settings.temperature,
-          reasoningEffort: OVERLAY_REASONING_EFFORT,
-          messages,
-          signal: abort.signal
-        })) {
-          for (const chunk of live.push(token)) sendOverlay('ordis:chunk', chunk)
-          speakLiveDelta(live.text, prefix)
+          reasoningEffort: OVERLAY_REASONING_EFFORT
+        },
+        temperature: settings.temperature,
+        messages,
+        signal: abort.signal
+      })) {
+        if (event.type === 'tier') {
+          tier = event.tier
+          harborFault = event.skipped.find((skip) => skip.tier === 'harbor' && skip.reason !== HARBOR_UNLINKED)?.reason ?? null
+          if (event.tier !== 'offline') sendOverlay('ordis:status', 'speaking')
+          continue
         }
+        if (event.type === 'firstToken') {
+          // Local-only console mark for latency work (G1/R6); never sent off the machine.
+          console.info(`[ordis] first token via ${event.tier}: ${event.msFromRequest} ms from request, ${event.msFromTurn} ms from turn`)
+          continue
+        }
+        for (const chunk of live.push(event.value)) sendOverlay('ordis:chunk', chunk)
+        speakLiveDelta(live.text, prefix)
       }
+    }
+    if (tier === 'offline') {
+      // Keep the pre-G1 wording when a linked Harbor failed; unlinked stays a plain precept.
+      speakCanned(
+        harborFault
+          ? `Operator, the live link failed (${harborFault}). ${offlineReply(trimmed, config)}`
+          : offlineReply(trimmed, config)
+      )
+    } else {
       for (const chunk of live.finish()) sendOverlay('ordis:chunk', chunk)
       speakLiveDelta(live.text, prefix)
       full = live.text
@@ -448,10 +488,7 @@ async function runChat(text: string): Promise<void> {
   } catch (error) {
     if (abort.signal.aborted) return
     const message = error instanceof LlmError ? error.message : error instanceof Error ? error.message : 'Vocalizer fault'
-    full = guardOutgoing(`Operator, the live link failed (${message}). ${offlineReply(trimmed, config)}`)
-    sendOverlay('ordis:status', 'speaking')
-    for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
-    speak(full)
+    speakCanned(`Operator, the live link failed (${message}). ${offlineReply(trimmed, config)}`)
   }
   history.push(newMessage('ordis', full))
   if (history.length > 40) history = history.slice(-40)
@@ -481,6 +518,7 @@ function registerIpc(): void {
     if (typeof patch.apiBaseUrl === 'string') next.apiBaseUrl = patch.apiBaseUrl.trim()
     if (typeof patch.model === 'string') next.model = patch.model.trim()
     if (typeof patch.temperature === 'number') next.temperature = patch.temperature
+    Object.assign(next, normalizeLocalSettings(patch, next))
     if (typeof patch.alwaysOnTop === 'boolean') next.alwaysOnTop = patch.alwaysOnTop
     if (typeof patch.clickThroughIdle === 'boolean') next.clickThroughIdle = patch.clickThroughIdle
     if (typeof patch.captionsEnabled === 'boolean') next.captionsEnabled = patch.captionsEnabled
@@ -511,6 +549,10 @@ function registerIpc(): void {
     return toPublicSettings(settings)
   })
   ipcMain.handle('settings:test', async () => {
+    if (!settings.apiKey.trim() && settings.localEnabled) {
+      const local = await probeLocal(resolveLocalBaseUrl(settings.localBackend, settings.localBaseUrl))
+      if (local.ok) return { ok: true }
+    }
     if (!settings.apiKey.trim()) return { ok: false, error: 'No key stored. Ordis will speak from local precepts.' }
     return health(settings.apiBaseUrl, settings.apiKey)
   })

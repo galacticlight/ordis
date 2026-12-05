@@ -1,10 +1,10 @@
 import { createHabitatReadTools, type HabitatToolDeps } from './habitatTools'
-import type { ProviderDescriptor } from './loopback'
+import type { ProviderDescriptor } from '../llm/chain'
 import { ToolRegistry } from './registry'
 import type { ToolDefinition } from './types'
 
 export interface ToolsetDeps extends HabitatToolDeps {
-  /** Provider that will receive tool results; anything not loopback means results leave the machine. */
+  /** Active provider (G1 chain descriptor). File tools register only when `loopback === true`; offline counts as loopback, Harbor does not. */
   provider: ProviderDescriptor
   /** P2: sandboxed file tools. Registered only when the provider is loopback; `read` effect only. */
   fileTools?: ToolDefinition[]

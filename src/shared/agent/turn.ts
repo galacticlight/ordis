@@ -11,6 +11,8 @@ export interface AgentTurnOptions {
   model: string
   temperature?: number
   reasoningEffort?: ReasoningEffort
+  /** Backend fields from the G1 profile (e.g. thinking off). */
+  extraBody?: Record<string, unknown>
   messages: WireMessage[]
   registry: ToolRegistry
   /** Resolve exactly `true` to approve a write. Absent: every write is denied. */
@@ -53,6 +55,7 @@ export async function runAgentTurn(options: AgentTurnOptions): Promise<AgentLoop
       model: options.model,
       temperature: options.temperature,
       reasoningEffort: options.reasoningEffort,
+      extraBody: options.extraBody,
       messages,
       tools,
       fetchImpl: options.fetchImpl,

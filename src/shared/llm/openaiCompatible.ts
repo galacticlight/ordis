@@ -16,9 +16,11 @@ export interface StreamChatOptions {
   temperature?: number
   reasoningEffort?: ReasoningEffort
   messages: (ChatTurn | WireMessage)[]
-  /** G2: when non-empty, sent as `tools` (+ `tool_choice`). Absent = request body identical to before. */
+  /** G2: when non-empty, sent as `tools` (+ `tool_choice` when not `auto`). Absent = request body identical to before. */
   tools?: OpenAiToolSpec[]
   toolChoice?: 'auto' | 'none' | 'required'
+  /** Backend-specific fields (e.g. local thinking switches). Never overrides model/stream/messages. */
+  extraBody?: Record<string, unknown>
   fetchImpl?: typeof fetch
   signal?: AbortSignal
 }
@@ -49,6 +51,7 @@ export function chatCompletionsUrl(apiBaseUrl: string): string {
  */
 export function chatCompletionsBody(options: StreamChatOptions): Record<string, unknown> {
   const body: Record<string, unknown> = {
+    ...(options.extraBody ?? {}),
     model: options.model,
     stream: true,
     messages: options.messages
@@ -71,6 +74,18 @@ export function chatCompletionsBody(options: StreamChatOptions): Record<string, 
 }
 
 /**
+ * Shared request headers for every OpenAI-compatible call (chat, /models, health).
+ * A missing or whitespace-only key omits Authorization entirely, so the request
+ * never sends `Bearer ` (needed by keyless llama.cpp / MLX-LM / Ollama, and by
+ * streamChatEvents on the tools branch).
+ */
+export function chatHeaders(apiKey: string): Record<string, string> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  if (apiKey.trim()) headers.Authorization = `Bearer ${apiKey}`
+  return headers
+}
+
+/**
  * Stream an OpenAI-compatible chat.completions request.
  * Yields text tokens only. UI must not block on this.
  */
@@ -85,10 +100,7 @@ export async function* streamChatCompletion(
   const endpoint = chatCompletionsUrl(options.apiBaseUrl)
   const response = await fetchImpl(endpoint, {
     method: 'POST',
-    headers: {
-      Authorization: `Bearer ${options.apiKey}`,
-      'Content-Type': 'application/json'
-    },
+    headers: chatHeaders(options.apiKey),
     body: JSON.stringify(chatCompletionsBody(options)),
     signal: options.signal
   })
@@ -209,20 +221,11 @@ export function parseSseChunk(line: string): SseChunk | '[DONE]' | null {
   }
 }
 
-function legacyBearerHeaders(options: StreamChatOptions): Record<string, string> {
-  return {
-    Authorization: `Bearer ${options.apiKey}`,
-    'Content-Type': 'application/json'
-  }
-}
-
 /**
  * Tool-aware sibling of streamChatCompletion: yields `text` events as tokens arrive, then one `tool_calls`
  * event if the model asked for tools (fragments merged by ToolCallAccumulator).
  * streamChatCompletion is intentionally left untouched so provider work on it (G1) does not conflict.
- * TODO(G1): `legacyBearerHeaders` is the ONE place that duplicates the old `Authorization: Bearer` line. When the
- * Local Inference Engineer's exported `chatHeaders(apiKey)` lands (omits Authorization on an empty key), delete
- * it and call theirs. Named differently on purpose so the merge does not produce a duplicate `chatHeaders`.
+ * Headers come from the shared `chatHeaders(apiKey)` (no `Bearer ` for a keyless local server).
  */
 export async function* streamChatEvents(
   options: StreamChatOptions
@@ -233,7 +236,7 @@ export async function* streamChatEvents(
   }
   const response = await fetchImpl(chatCompletionsUrl(options.apiBaseUrl), {
     method: 'POST',
-    headers: legacyBearerHeaders(options),
+    headers: chatHeaders(options.apiKey),
     body: JSON.stringify(chatCompletionsBody(options)),
     signal: options.signal
   })
