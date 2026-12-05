@@ -8,6 +8,8 @@
  * drops everything queued and invalidates in-flight synthesis (hook for barge-in).
  * Pure orchestration: synthesis and playback are injected. No I/O, no network.
  */
+import type { SentenceTiming } from './speechDebug'
+export type { SentenceTiming } from './speechDebug'
 export interface SpeechPcm {
   sampleRate: number
   pcm: Int16Array
@@ -39,6 +41,9 @@ export interface SpeechQueueDeps {
   onSkip?: (text: string, reason: 'synth-failed' | 'no-player') => void
   /** Unexpected player-loop failures (runPlayer is otherwise fire-and-forget). */
   onError?: (error: unknown) => void
+  /** Per-sentence synth/audio/gap timings; no text. Used by ORDIS_SPEECH_DEBUG. */
+  onTiming?: (timing: SentenceTiming) => void
+  now?: () => number
   /** Sentences allowed to be synthesized (or in synthesis) ahead of the one playing. Default 2. */
   lookahead?: number
 }
@@ -49,6 +54,8 @@ interface Item {
   started: boolean
   settled: boolean
   result: SpeechPcm | null
+  synthStartedAt: number
+  synthMs: number
   ready: Promise<void>
   markReady: () => void
 }
@@ -75,9 +82,13 @@ export class SpeechQueue {
   private turnOpen = false
   private idleWaiters: Array<() => void> = []
   private readonly lookahead: number
+  private readonly now: () => number
+  private sentenceIndex = 0
+  private lastPlayEndAt: number | null = null
 
   constructor(private readonly deps: SpeechQueueDeps) {
     this.lookahead = Math.max(0, deps.lookahead ?? 2)
+    this.now = deps.now ?? (() => Date.now())
   }
 
   /** Sentences waiting or playing. */
@@ -92,7 +103,7 @@ export class SpeechQueue {
     const ready = new Promise<void>((resolve) => {
       markReady = resolve
     })
-    this.items.push({ text: trimmed, epoch: this.epoch, started: false, settled: false, result: null, ready, markReady })
+    this.items.push({ text: trimmed, epoch: this.epoch, started: false, settled: false, result: null, synthStartedAt: 0, synthMs: 0, ready, markReady })
     this.pumpSynth()
     this.kickPlayer()
   }
@@ -115,6 +126,8 @@ export class SpeechQueue {
     const dropped = this.items
     this.items = []
     this.turnOpen = false
+    this.sentenceIndex = 0
+    this.lastPlayEndAt = null
     for (const item of dropped) item.markReady()
     const handle = this.current
     this.current = null
@@ -142,18 +155,37 @@ export class SpeechQueue {
 
   private startSynth(item: Item): void {
     item.started = true
+    item.synthStartedAt = this.now()
     void this.deps
       .synth(item.text)
       .catch(() => null)
       .then((result) => {
         item.settled = true
+        item.synthMs = this.now() - item.synthStartedAt
         item.result = item.epoch === this.epoch ? result : null
         item.markReady()
         if (item.epoch === this.epoch) this.pumpSynth()
       })
   }
 
+  private emitTimings(batch: readonly Item[], firstGapMs: number): void {
+    if (!this.deps.onTiming) return
+    for (let i = 0; i < batch.length; i++) {
+      const item = batch[i]!
+      const clip = item.result
+      const audioMs = clip && clip.sampleRate > 0 ? (clip.pcm.length / clip.sampleRate) * 1000 : 0
+      this.sentenceIndex += 1
+      this.deps.onTiming({
+        index: this.sentenceIndex,
+        synthMs: item.synthMs,
+        audioMs,
+        gapMs: i === 0 ? firstGapMs : 0
+      })
+    }
+  }
+
   /** Start or resume the player loop; rejections are logged and the loop can restart. */
+
   private kickPlayer(): void {
     void this.runPlayer().catch((error) => {
       try {
@@ -183,7 +215,7 @@ export class SpeechQueue {
           this.pumpSynth()
           continue
         }
-        const batch: SpeechPcm[] = [head.result]
+        const batch: Item[] = [head]
         for (;;) {
           const next = this.items[0]
           if (!next || !next.settled) break
@@ -196,16 +228,21 @@ export class SpeechQueue {
             this.items.unshift(next)
             break
           }
-          batch.push(next.result)
+          batch.push(next)
         }
         this.pumpSynth()
-        const pcm = batch.length === 1 ? batch[0]! : concatPcm(batch)
+        const parts = batch.map((item) => item.result!)
+        const pcm = parts.length === 1 ? parts[0]! : concatPcm(parts)
         const handle = this.deps.play(pcm)
         const firstOfTurn = !this.turnOpen
         this.turnOpen = true
+        const startedAt = this.now()
+        const gapMs = firstOfTurn || this.lastPlayEndAt === null ? 0 : Math.max(0, startedAt - this.lastPlayEndAt)
+        this.emitTimings(batch, gapMs)
         this.deps.onPlay?.({ pcm, sentences: batch.length, firstOfTurn, started: handle !== null })
         if (!handle) {
           this.deps.onSkip?.(head.text, 'no-player')
+          this.lastPlayEndAt = this.now()
           continue
         }
         this.current = handle
@@ -214,12 +251,17 @@ export class SpeechQueue {
         } catch (error) {
           this.deps.onError?.(error)
         }
+        this.lastPlayEndAt = this.now()
         if (this.current === handle) this.current = null
       }
     } finally {
       if (this.loopEpoch === mine) this.loopEpoch = -1
       if (this.epoch === mine && this.items.length > 0) this.kickPlayer()
-      else if (this.epoch === mine && this.items.length === 0) this.turnOpen = false
+      else if (this.epoch === mine && this.items.length === 0) {
+        this.turnOpen = false
+        this.sentenceIndex = 0
+        this.lastPlayEndAt = null
+      }
       this.notifyIdle()
     }
   }

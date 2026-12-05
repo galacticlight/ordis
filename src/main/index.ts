@@ -14,6 +14,7 @@ import { PlaintextKeyRefused } from '../shared/secrets'
 import { cancelTtsQueue, enqueueSynthesize, primePackagedEspeakEnv, ttsAvailable } from './tts'
 import { applyLiveDelta, SpeechChunker, splitSentences } from '../shared/voice/sentences'
 import { SpeechQueue } from '../shared/voice/speechQueue'
+import { logSpeechDebug } from '../shared/voice/speechDebug'
 import { startOsPlayback } from './playback'
 import { createTaskClock, formatFireLine, handleHabitatTurn } from '../shared/habitat/tasks'
 import { setKokoroCache, warmupKokoro } from './kokoro'
@@ -280,7 +281,8 @@ const speechQueue = new SpeechQueue({
   },
   onError: (error) => {
     console.error('Ordis speech queue', error)
-  }
+  },
+  onTiming: (timing) => logSpeechDebug(timing)
 })
 
 function cancelSpeech(): void {

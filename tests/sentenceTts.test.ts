@@ -149,6 +149,8 @@ describe('main-process wiring', () => {
     expect(main).toContain('speakLiveDelta(live.text, prefix, chunker)')
     expect(main).not.toContain('liveChunker')
     expect(main).toContain('onError:')
+    expect(main).toContain('logSpeechDebug')
+    expect(readFileSync(join(repoRoot, 'docs/voice-in.md'), 'utf8')).toContain('ORDIS_SPEECH_DEBUG')
     expect(main).toContain('startOsPlayback')
     expect(main).toContain('voiceIn.noteAudioStarted()')
     expect(main).toMatch(/function cancelSpeech\(\): void \{[\s\S]*?speechQueue\.cancel\(\)/)

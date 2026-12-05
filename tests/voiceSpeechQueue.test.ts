@@ -233,6 +233,62 @@ describe('SpeechQueue', () => {
     expect(r.infos.map((i) => i.firstOfTurn)).toEqual([true, true])
   })
 
+  it('emits per-sentence timings with a zero gap for coalesced clips and a measured gap after playback', async () => {
+    const timings: Array<{ index: number; synthMs: number; audioMs: number; gapMs: number }> = []
+    let clock = 0
+    // dedicated queue so we control the clock
+    const pending = new Map<string, (pcm: SpeechPcm | null) => void>()
+    const plays: Array<() => void> = []
+    const queue = new SpeechQueue({
+      now: () => clock,
+      lookahead: 3,
+      synth: (text) =>
+        new Promise((resolve) => {
+          pending.set(text, (pcm) => {
+            clock += 10
+            resolve(pcm)
+          })
+        }),
+      play: (_pcm) => {
+        let finish = (): void => undefined
+        const done = new Promise<void>((resolve) => {
+          finish = resolve
+        })
+        plays.push(() => {
+          clock += 50
+          finish()
+        })
+        return { done, stop: () => finish() }
+      },
+      onTiming: (t) => timings.push(t)
+    })
+    queue.enqueue('s1')
+    queue.enqueue('s2')
+    await tick()
+    pending.get('s1')?.(clip(1, 2400)) // 100 ms
+    pending.get('s2')?.(clip(2, 4800)) // 200 ms
+    await tick()
+    // s1+s2 both ready before play, so they join: s1 gap 0, s2 gap 0 (same buffer)
+    expect(timings.map(({ index, audioMs, gapMs }) => ({ index, audioMs, gapMs }))).toEqual([
+      { index: 1, audioMs: 100, gapMs: 0 },
+      { index: 2, audioMs: 200, gapMs: 0 }
+    ])
+    expect(timings[0]!.synthMs).toBeGreaterThan(0)
+    expect(timings[1]!.synthMs).toBeGreaterThan(0)
+    queue.enqueue('s3')
+    await tick()
+    expect(timings).toHaveLength(2) // s3 not synthesized yet, s1 still playing
+    plays[0]!()
+    await tick()
+    expect(timings).toHaveLength(2) // waiting for s3
+    clock += 30 // pipeline delay after playback ended
+    pending.get('s3')?.(clip(3, 2400))
+    await tick()
+    expect(timings).toHaveLength(3)
+    // 30 ms idle after playback plus 10 ms to finish s3's synth, all after lastPlayEnd
+    expect(timings[2]).toMatchObject({ index: 3, audioMs: 100, gapMs: 40 })
+  })
+
   it('concatPcm joins in order', () => {
     expect([...concatPcm([clip(1, 2), clip(2, 1)]).pcm]).toEqual([1, 1, 2])
     expect(concatPcm([]).pcm.length).toBe(0)

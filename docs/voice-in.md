@@ -104,6 +104,10 @@ Every spoken reply, typed or voice, goes through one path in `src/main/index.ts`
    player exists the renderer plays the buffer as before (renderer-side buffers are not cancellable yet).
 5. `voiceIn.noteAudioStarted()` is still called when audio starts; the end-of-speech to first-audio mark is unchanged
    and now closes at the first sentence instead of the whole reply.
+6. Per-sentence timings can be logged with `ORDIS_SPEECH_DEBUG=1` (off by default). Each line is an index and
+   millisecond counts only — never the sentence text — so an M1 run can tell pipeline delay (`synth_ms`, `gap_ms`
+   waiting for the next sentence) apart from hardware contention (a small `gap_ms` but an audible pause).
+   Example: `[speech] sentence=2 synth_ms=842 audio_ms=2100 gap_ms=35`
 
 Box measurement, **non-M1** (Intel Xeon x64, 8 cores, synthetic fixtures, load average 5-10, simulated player; harness
 `--tts-mode both`, same transcripts, 20 utterances, base.en): end-of-speech to first audio median 4323 -> 3470 ms (p90
