@@ -1,3 +1,4 @@
+import { isHelpQuery } from '../habitat/helpQuery'
 import { getPack } from './pack'
 
 export function looksLikeApiConfigured(apiKey: string, baseUrl: string): boolean {
@@ -95,7 +96,9 @@ export function isShortFormMatch(text: string, pattern: RegExp): boolean {
   return rest.length <= MAX_EXTRA_WORDS
 }
 
-const SHORT_FORM_INTENTS = new Set(['who', 'hello', 'thanks', 'recall', 'status', 'help', 'rest', 'goodbye'])
+// `help` is not here: it uses the one shared predicate (habitat/helpQuery.ts), so the offline precept and the
+// habitat router can never disagree about what counts as a help ask.
+const SHORT_FORM_INTENTS = new Set(['who', 'hello', 'thanks', 'recall', 'status', 'rest', 'goodbye'])
 const WHO_RE = /\b(who are you|who is ordis|your name|what are you)\b/i
 const JOKE_RE = /\b(joke|witticism|pun|make me laugh)\b/i
 
@@ -134,9 +137,17 @@ export function matchPrecept(operatorText: string): string | null {
   if (lore) {
     return lore
   }
+  // A whole-message help ask wins over a greeting prefix ("hey Ordis, help").
+  if (isHelpQuery(text)) {
+    const help = pack.intents.find((i) => i.id === 'help')
+    if (help) return help.reply
+  }
   for (const intent of pack.intents) {
     if (intent.id === 'who') {
       continue
+    }
+    if (intent.id === 'help') {
+      continue // answered above, before the loop
     }
     const re = new RegExp(intent.pattern, 'i')
     if (SHORT_FORM_INTENTS.has(intent.id) ? isShortFormMatch(text, re) : re.test(text)) {

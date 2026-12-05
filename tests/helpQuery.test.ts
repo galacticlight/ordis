@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { isHelpQuery as fromHelpModule } from '@shared/habitat/helpQuery'
 import { handleHabitatTurn, isHelpQuery } from '@shared/habitat/tasks'
 import { canonicalReply, offlineReply } from '@shared/personality/engine'
-import { OFFLINE_UNANSWERED_UNLINKED } from '@shared/personality/fallbacks'
+import { OFFLINE_UNANSWERED_UNLINKED, matchPrecept } from '@shared/personality/fallbacks'
+import { getPack } from '@shared/personality/pack'
 import { createMemory } from '@shared/memory/operatorMemory'
 
 const MATCH = [
@@ -31,7 +32,18 @@ const MATCH = [
   'how do I use you',
   'how can I use you?',
   'what can you do, Ordis',
-  'what can you do now'
+  'what can you do now',
+  // QA H2: genuine asks that must keep the inventory
+  'help commands',
+  'what commands can i use',
+  'what commands can I use?',
+  'any help',
+  'what commands are there',
+  'what can you do with timers',
+  'what can you do with reminders',
+  'what features do you have',
+  'commands list',
+  'what commands do you have for timers'
 ]
 
 const NO_MATCH = [
@@ -51,7 +63,29 @@ const NO_MATCH = [
   'no help needed, thanks',
   'set a timer',
   'what time is it',
-  ''
+  '',
+  // QA help negatives (21), kept verbatim
+  'helpful tips',
+  'what can you do about the noise',
+  'what are your commands for git',
+  'capabilities of the M1 chip',
+  'can you help me with my taxes',
+  'what commands does git have',
+  'list the linux commands for files',
+  'what do you do for fun',
+  'what is the help command in bash',
+  'help me pick a recipe',
+  'what can you do with a raspberry pi',
+  'how do I use you to set a timer',
+  'what do you offer for lunch',
+  'I need help choosing a laptop',
+  'help wanted ads near me',
+  'commands for docker',
+  'any help would be appreciated for my homework on thermodynamics',
+  // QA H1
+  'commands for git',
+  'what features does docker have',
+  'what can you do with a raspberry pi zero'
 ]
 
 describe('isHelpQuery: only a whole-message help or capabilities ask', () => {
@@ -85,6 +119,16 @@ describe('router behaviour', () => {
   })
 })
 
+describe('one predicate: the offline help precept and the habitat router agree (QA H1/H2)', () => {
+  const helpReply = getPack().intents.find((i) => i.id === 'help')?.reply
+  it.each([...MATCH, ...NO_MATCH])('%j', (q) => {
+    expect(matchPrecept(q) === helpReply).toBe(isHelpQuery(q))
+  })
+  it.each(['commands for git', 'commands for docker', 'what are your commands for git'])('offline: %s gets the honest line', (q) => {
+    expect(offlineReply(q, { apiKey: '', apiBaseUrl: '', random: () => 0 })).toBe(OFFLINE_UNANSWERED_UNLINKED)
+  })
+})
+
 describe('offline end to end (canonical -> habitat -> offline reply, as in runChat with no key and no local model)', () => {
   const offline = { apiKey: '', apiBaseUrl: '', random: () => 0 }
   const route = (text: string): string => {
@@ -95,7 +139,7 @@ describe('offline end to end (canonical -> habitat -> offline reply, as in runCh
     return offlineReply(text, offline)
   }
 
-  it.each(['help me with calculus', 'can you help me write an email', 'I need help with my taxes', 'help me understand recursion'])(
+  it.each(['help me with calculus', 'can you help me write an email', 'I need help with my taxes', 'help me understand recursion', 'commands for git'])(
     '%s gets the honest offline line',
     (q) => expect(route(q)).toBe(OFFLINE_UNANSWERED_UNLINKED)
   )
