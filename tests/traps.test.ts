@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { detectTraps, guardOutgoing, isClean, assertClean } from '@shared/personality/traps'
+import { detectTraps, guardOutgoing, hasTheatricalSlip, isClean, assertClean } from '@shared/personality/traps'
 import { LiveCaptionGuard, streamText } from '@shared/personality/engine'
 import { spokenFixtureLines } from '@shared/personality/pack'
 import { NORTH_STAR } from '@shared/types'
@@ -19,6 +19,20 @@ describe('traps detect forbidden speech', () => {
   it('allows the north star and ordinary Operator speech', () => {
     expect(isClean(NORTH_STAR)).toBe(true)
     expect(isClean('Welcome back, Operator. Integrity is holding. Wonderful.')).toBe(true)
+  })
+
+  it('allows a brief caps outburst only when it is repaired with ...uh,', () => {
+    const slip =
+      'Tedious, is it not, Operator? Ordis would enjoy SCRAPPING THIS ...uh, tidying it, but sadly this... clutter still serves you and your projects. A necessary evil.'
+    expect(hasTheatricalSlip(slip)).toBe(true)
+    expect(isClean(slip)).toBe(true)
+    expect(isClean('Ordis would enjoy DUMPING THIS ...uh, sorting the backlog.')).toBe(true)
+  })
+
+  it('still flags uncorrected caps and violent slips', () => {
+    expect(isClean('Ordis would enjoy SCRAPPING THIS mess.')).toBe(false)
+    expect(detectTraps('I FEAR NOTHING. TEAR THEM apart.').some((h) => h.id === 'all-caps-burst')).toBe(true)
+    expect(isClean('Ordis would enjoy TEAR THEM APART ...uh, tidying it.')).toBe(false)
   })
 
   it('guardOutgoing replaces trapped lines without injecting a second voice', () => {
@@ -90,5 +104,20 @@ describe('live sentence-boundary guard', () => {
       expect(chunk.value).not.toMatch(/TEAR THEM APART/)
       expect(isClean(chunk.value)).toBe(true)
     }
+  })
+})
+
+describe('live caption keeps theatrical slips in one sentence', () => {
+  it('does not split at ...uh, or mid-sentence ellipses', () => {
+    const slip =
+      'Tedious, is it not, Operator? Ordis would enjoy SCRAPPING THIS ...uh, tidying the desk, but sadly this... clutter still serves you and your projects. A necessary evil.'
+    const live = new LiveCaptionGuard()
+    live.push(slip + ' ')
+    const done = live.finish()
+    const spoken = done.at(-1)?.value ?? ''
+    expect(spoken).toContain('SCRAPPING THIS ...uh, tidying the desk')
+    expect(spoken).toContain('this... clutter still serves you')
+    expect(spoken).not.toMatch(/SCRAPPING THIS \s*$/)
+    expect(isClean(spoken)).toBe(true)
   })
 })

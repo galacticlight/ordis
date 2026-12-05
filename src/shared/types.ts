@@ -35,6 +35,10 @@ export interface OverlaySettings {
   captionsEnabled: boolean
   chatterFrequency: number
   voiceOutEnabled: boolean
+  /** Cephalon voice effect: WebAudio warble on steward TTS. Default on. */
+  cephalonVoiceEnabled: boolean
+  /** 0..1 mix for the Cephalon warble. Default 0.5. */
+  cephalonVoiceIntensity: number
   voiceInEnabled: boolean
   /** On-device whisper.cpp model id. Invalid disk values fall back to the default. */
   voiceInWhisperModel: VoiceInWhisperModel
@@ -124,6 +128,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   captionsEnabled: true,
   chatterFrequency: 0,
   voiceOutEnabled: true,
+  cephalonVoiceEnabled: true,
+  cephalonVoiceIntensity: 0.5,
   voiceInEnabled: false,
   voiceInWhisperModel: DEFAULT_VOICE_IN_WHISPER_MODEL,
   agentToolsEnabled: false,
@@ -160,6 +166,10 @@ export interface PublicSettings {
   captionsEnabled: boolean
   chatterFrequency: number
   voiceOutEnabled: boolean
+  /** Cephalon voice effect: WebAudio warble on steward TTS. Default on. */
+  cephalonVoiceEnabled: boolean
+  /** 0..1 mix for the Cephalon warble. Default 0.5. */
+  cephalonVoiceIntensity: number
   voiceInEnabled: boolean
   voiceInWhisperModel: VoiceInWhisperModel
   /** G6 release gate (src/shared/voice/policy.ts). False: voice-in UI stays hidden and locked. */

@@ -55,6 +55,11 @@
       <div id="roots"></div>
       <div class="row"><button type="button" id="addRoot" class="ghost">Add folder…</button></div>
       <label class="check"><input id="voiceOutEnabled" type="checkbox" checked /> Steward TTS (uncheck to mute)</label>
+      <label class="check"><input id="cephalonVoiceEnabled" type="checkbox" checked /> Cephalon voice effect</label>
+      <label>Intensity
+        <input id="cephalonVoiceIntensity" type="range" min="0" max="100" value="50" step="1" />
+      </label>
+      <p class="hint">A subtle warble and comms tint on steward TTS, on by default. A brief flutter may color a theatrical caps slip. Turn it off to use the native player only. Intensity is unverified by ear on the M1 from this change.</p>
       <div id="voiceInSection" hidden>
         <label class="check" id="voiceInRow">
           <input id="voiceInEnabled" type="checkbox" /> Push-to-talk (hold Option or the mic button; on-device whisper.cpp + Silero VAD)

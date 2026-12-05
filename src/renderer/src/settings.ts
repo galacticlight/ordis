@@ -15,6 +15,8 @@ const clickThroughIdle = document.getElementById('clickThroughIdle') as HTMLInpu
 const captionsEnabled = document.getElementById('captionsEnabled') as HTMLInputElement
 const agentToolsEnabled = document.getElementById('agentToolsEnabled') as HTMLInputElement
 const voiceOutEnabled = document.getElementById('voiceOutEnabled') as HTMLInputElement
+const cephalonVoiceEnabled = document.getElementById('cephalonVoiceEnabled') as HTMLInputElement
+const cephalonVoiceIntensity = document.getElementById('cephalonVoiceIntensity') as HTMLInputElement
 const rootsList = document.getElementById('roots') as HTMLDivElement
 const addRootBtn = document.getElementById('addRoot') as HTMLButtonElement
 const voiceInSection = document.getElementById('voiceInSection') as HTMLDivElement
@@ -143,6 +145,8 @@ async function load(): Promise<void> {
   clickThroughIdle.checked = s.clickThroughIdle
   captionsEnabled.checked = s.captionsEnabled
   voiceOutEnabled.checked = s.voiceOutEnabled
+  cephalonVoiceEnabled.checked = s.cephalonVoiceEnabled
+  cephalonVoiceIntensity.value = String(Math.round(s.cephalonVoiceIntensity * 100))
   agentToolsEnabled.checked = s.agentToolsEnabled
   renderRoots(s)
   // G6: the push-to-talk controls only appear once the Operator releases voice-in.
@@ -162,6 +166,8 @@ saveBtn.addEventListener('click', async () => {
     clickThroughIdle: clickThroughIdle.checked,
     captionsEnabled: captionsEnabled.checked,
     voiceOutEnabled: voiceOutEnabled.checked,
+    cephalonVoiceEnabled: cephalonVoiceEnabled.checked,
+    cephalonVoiceIntensity: Number(cephalonVoiceIntensity.value) / 100,
     agentToolsEnabled: agentToolsEnabled.checked,
     voiceInEnabled: voiceInEnabled.checked,
     voiceInWhisperModel: voiceInWhisperModel.value as VoiceInWhisperModel

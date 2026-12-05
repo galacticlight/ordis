@@ -24,6 +24,27 @@ const ALLOWED_CAPS = new Set([
   'SSE'
 ])
 
+
+/**
+ * A brief ALL-CAPS run immediately repaired with "...uh," is a permitted theatrical slip.
+ * Tight "...uh," (no space after the ellipsis) is the canonical form so TTS and captions
+ * keep the outburst and the correction in one sentence.
+ */
+export function theatricalSlipPattern(): RegExp {
+  return /\b[A-Z]{2,}(?:\s+[A-Z]{2,}){0,3}\s*[,.!]*\s*(?:\.{2,}|…+)\s*uh,?\s+/g
+}
+
+export function hasTheatricalSlip(text: string): boolean {
+  return theatricalSlipPattern().test(text)
+}
+
+export function stripTheatricalSlips(text: string): string {
+  return text.replace(theatricalSlipPattern(), ' ')
+}
+
+/** Violent or buried-self caps that stay forbidden even inside a slip. */
+const SLIP_BANNED = /\b(TEAR|APART|BEAST|SCREAM|BLOOD|KILL|GUN|CAGE|CUT|GORE|DESTROY|MURDER|ORDAN|BONES)\b/
+
 export function countAllCapsTokens(text: string): number {
   const tokens = text.match(/\b[A-Za-z]{4,}\b/g) ?? []
   return tokens.filter((tok) => tok === tok.toUpperCase() && !ALLOWED_CAPS.has(tok)).length
@@ -34,7 +55,11 @@ export function detectTraps(text: string): TrapHit[] {
   if (/\s[—–-]\s+[A-Z][A-Z\s]{3,}[A-Z]\s+[—–-]\s+/.test(text)) {
     hits.push({ id: 'dash-caps-splice', detail: 'em-dash capital splice' })
   }
-  if (countAllCapsTokens(text) >= 2) {
+  const slips = text.match(theatricalSlipPattern()) ?? []
+  if (slips.some((slip) => SLIP_BANNED.test(slip))) {
+    hits.push({ id: 'all-caps-burst', detail: 'forbidden caps inside theatrical slip' })
+  }
+  if (countAllCapsTokens(stripTheatricalSlips(text)) >= 2) {
     hits.push({ id: 'all-caps-burst', detail: 'multiple ALL-CAPS tokens' })
   }
   if (/\bstar[-\s]?child\b/i.test(text)) {

@@ -7,6 +7,8 @@ import { confirmCaption, confirmKeyDecision } from '../../shared/agent/confirmUi
 import { createPushToTalk } from './pushToTalk'
 import { pcm16leToFloat32, sampleRms } from './avatar/voiceEnvelope'
 import { CaptionFollow } from './captionFollow'
+import { CephalonGraph } from './cephalonGraph'
+import { cephalonEffectActive, cephalonGraphParams } from '../../shared/audio/cephalonVoice'
 
 function must<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id)
@@ -34,10 +36,35 @@ let spoken = ''
 let audioCtx: AudioContext | null = null
 const playbackQueue: AudioBuffer[] = []
 let playing = false
+let currentSource: AudioBufferSourceNode | null = null
+let cephalonGraph: CephalonGraph | null = null
+let cephalonOn = true
+let cephalonIntensity = 0.5
 
 function audioContext(): AudioContext {
   if (!audioCtx) audioCtx = new AudioContext()
   return audioCtx
+}
+
+function graphFor(ac: AudioContext): CephalonGraph {
+  if (!cephalonGraph) cephalonGraph = new CephalonGraph(ac)
+  cephalonGraph.apply(cephalonGraphParams(cephalonIntensity))
+  return cephalonGraph
+}
+
+function stopRendererPlayback(): void {
+  playbackQueue.length = 0
+  const src = currentSource
+  currentSource = null
+  playing = false
+  if (src) {
+    src.onended = null
+    try {
+      src.stop()
+    } catch {
+      // already stopped
+    }
+  }
 }
 
 function pumpPlayback(): void {
@@ -54,13 +81,20 @@ function pumpPlayback(): void {
   playing = true
   const src = ac.createBufferSource()
   src.buffer = next
-  src.connect(ac.destination)
+  currentSource = src
+  if (cephalonOn && cephalonIntensity > 0) {
+    graphFor(ac).attach(src)
+  } else {
+    src.connect(ac.destination)
+  }
   src.onended = () => {
+    if (currentSource === src) currentSource = null
     playing = false
     pumpPlayback()
   }
   src.start()
   // Renderer Web Audio path: key the envelope to the real start of this buffer.
+  // Tap the dry buffer (before the Cephalon graph) so mercury flux still follows speech.
   scene.pushVoice(next.getChannelData(0), next.sampleRate)
 }
 
@@ -141,6 +175,9 @@ function setCaption(text: string): void {
 function applyHarborCue(settings: PublicSettings): void {
   harborCue.textContent = harborLinkCue(settings.hasApiKey)
   ptt.setEnabled(settings.voiceInReleased && settings.voiceInEnabled)
+  cephalonOn = cephalonEffectActive(settings.cephalonVoiceEnabled, settings.cephalonVoiceIntensity)
+  cephalonIntensity = settings.cephalonVoiceIntensity
+  if (audioCtx && cephalonGraph) cephalonGraph.apply(cephalonGraphParams(cephalonIntensity))
 }
 
 const ptt = createPushToTalk(btnPtt, {
@@ -295,6 +332,9 @@ window.ordis.onInteractive((next) => {
 window.ordis.onVoice((payload) => {
   const pcm = payload.pcm instanceof Uint8Array ? payload.pcm : new Uint8Array(payload.pcm)
   enqueueVoice(payload.sampleRate, pcm, Boolean(payload.speakers))
+})
+window.ordis.onVoiceStop(() => {
+  stopRendererPlayback()
 })
 window.ordis.onHeard((text) => {
   spoken = ''
