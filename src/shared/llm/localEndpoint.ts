@@ -5,7 +5,9 @@
  * URL is refused before any request is made, so this module adds no off-machine traffic.
  *
  * Default ports (docs saved under ordis-research/local-inference/refs):
- * - llama.cpp `llama-server`: `--port` default 9931 (tools/server/README.md:195)
+ * - llama.cpp `llama-server`: Ordis dials 9931 and docs/LOCAL_MODEL.md starts the server with `--port 9931`.
+ *   Upstream's own default became 9931 only in llama.cpp PR #30159 (2026-10-09); older builds default to 8080,
+ *   so the explicit flag is required for those (common/common.h:653, tools/server/README.md:195 on master).
  * - MLX-LM `mlx_lm.server`: port 8080 on localhost (mlx_lm/SERVER.md:23)
  * - Ollama OpenAI compatibility: http://localhost:11434/v1 (docs/api/openai-compatibility.mdx:51)
  */
