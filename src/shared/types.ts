@@ -38,6 +38,10 @@ export interface OverlaySettings {
   voiceInEnabled: boolean
   /** On-device whisper.cpp model id. Invalid disk values fall back to the default. */
   voiceInWhisperModel: VoiceInWhisperModel
+  /** P1 (G2): let the model call read-only tools (list timers/reminders). Default off. */
+  agentToolsEnabled: boolean
+  /** P2 (G3): folders the file tools may read. Default none = no file tools. Set only via the main-process folder dialog. */
+  agentFileRoots: string[]
 }
 
 export interface AppSettings extends LlmSettings, OverlaySettings {}
@@ -50,6 +54,18 @@ export interface OperatorMemory {
   dislikes: string[]
   facts: Record<string, string>
   updatedAt: number
+  /**
+   * Schema v2 (additive): per-item metadata keyed by memoryItemKey() ("note:<text>", "like:<text>",
+   * "dislike:<text>", "fact:<key>=<value>"). v1 files have none; old readers ignore it.
+   */
+  itemMeta?: Record<string, MemoryItemMeta>
+}
+
+export interface MemoryItemMeta {
+  /** ms epoch when the item was saved. For items migrated from v1 this is an order-preserving estimate. */
+  createdAt: number
+  /** True when createdAt was estimated during the v1 -> v2 migration. */
+  migrated?: boolean
 }
 
 export interface StreamChunk {
@@ -77,7 +93,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   chatterFrequency: 0,
   voiceOutEnabled: true,
   voiceInEnabled: false,
-  voiceInWhisperModel: DEFAULT_VOICE_IN_WHISPER_MODEL
+  voiceInWhisperModel: DEFAULT_VOICE_IN_WHISPER_MODEL,
+  agentToolsEnabled: false,
+  agentFileRoots: []
 }
 
 export const DEFAULT_MEMORY: OperatorMemory = {
@@ -114,4 +132,6 @@ export interface PublicSettings {
   /** G6 release gate (src/shared/voice/policy.ts). False: voice-in UI stays hidden and locked. */
   voiceInReleased: boolean
   hasApiKey: boolean
+  agentToolsEnabled: boolean
+  agentFileRoots: string[]
 }
