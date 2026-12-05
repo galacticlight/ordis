@@ -185,3 +185,105 @@ path. Caveat: the rule was tuned on this same set (no held-out split), so these 
   **Discard**. Explicit commands ("remember that…", "note that…", "don't forget…") still save directly: the
   command is the confirmation. `proposalsFromModelOutput` defines the model-proposal contract; the
   extraction call itself is not wired.
+
+## 9. Phase 3 (schema v2, abstain floor, vector cache)
+
+### 9.1 Memory schema v2 (`cf7c083`)
+- Pattern source: Nomo's additive v4 -> v5 migration, `/workspace/nomo-lift-data-dev/src/migrate.ts:25-48`
+  (commit `cca7730`, a local checkout with no git remote; tests `tests/migration-v5.test.ts`). That code returns
+  `already-current` at the current schema (`:34`), writes a pre-migration copy only if none exists (`:36-41`),
+  writes nothing else when the copy fails (`:42-44`), then adds the new data (`:45-46`). The Ordis repo had no
+  earlier migration code (`rg -n -i 'v4|v5|migrat'` over `*.ts`/`*.md` at `f0c48f9` found none).
+- Ordis mirror: `src/main/memoryMigration.ts` `loadAndMigrateMemory`: missing / quarantined (corrupt, unchanged
+  behaviour) / already-current / migrated / backup-failed. Copy = exact v1 bytes to `memory.v1.bak.json`
+  (atomic, 0600), never overwritten. On copy failure memory.json is untouched and the upgrade retries next start.
+- v2 = v1 fields unchanged + `schemaVersion: 2` + `itemMeta` (`{createdAt, migrated?}` keyed by
+  `like:<text>`, `dislike:<text>`, `note:<text>`, `fact:<key>=<value>`; `src/shared/types.ts`
+  `OperatorMemory.itemMeta`). Migrated items get `createdAt = updatedAt - (n - 1 - i)` per list, so the
+  recency order is exactly the old append order, flagged `migrated: true`. New items get the save time;
+  removed items lose their metadata; a changed fact value gets a new time. No per-item `id`: nothing needs it
+  yet (the vector cache keys by text hash).
+- Old readers / downgrade: a v1 build (b2bd97b `parseMemoryJson`) reads a v2 file with every item intact and
+  ignores the extras (tested). If it then saves, `schemaVersion` and `itemMeta` are dropped; the next v2
+  start migrates again with estimated times and keeps the first copy. Real creation times are lost in that case.
+- Note: memory.json itself is still written 0644 (unchanged from main); history, proposals, backup and
+  vectors are 0600. Recommend 0600 for memory.json too (not changed here).
+
+### 9.2 Abstain floor (`41977fa`). TUNING-SET numbers (recall.v1, the set the rule was chosen on)
+- Raw top-1 cosine does not separate: abstain top-1 {0.269, 0.313, 0.364, 0.647, 0.661, 0.713} vs answerable
+  lowest {0.266, 0.317, 0.321, …}. The top-1 z-score (top cosine vs mean/sd over all items) does: abstain
+  {2.42, 2.60, 3.78, 3.99, 4.96, 5.03} vs answerable lowest {2.72, 2.84, 3.07, …}. Floor frozen at
+  z = 2.65 (between 2.60 and 2.72; margin 0.07 to the nearest answerable item, i.e. fragile).
+- Found while testing: the largest possible top-1 z over n items is sqrt(n - 1), so for n <= 8 a 2.65 floor
+  would always abstain. The floor only applies from 20 items up (`EMBED_ABSTAIN_MIN_ITEMS`).
+- BM25 top-1 floor 2.8 tried: abstain empty 2/6 -> 4/6 but hits 36/44 -> 33/44 at k=5, so it stays off.
+- Command: `npx vite-node eval/recall/compare.ts --floors --embed /workspace/ordis-memv2-models`.
+
+| tuning set, k=5 | embed+recency | embed+recency+floor | bm25+recency | bm25+recency+floor 2.8 |
+|---|---|---|---|---|
+| abstain (empty) | 0/6 | 2/6 | 2/6 | 4/6 |
+| all scored hits | 43/44 | 43/44 | 36/44 | 33/44 |
+| other categories | — | unchanged | — | temporal 5->4, multi 6->4 |
+
+The three remaining abstain misses are near-lures (Dr. Okafor's phone, Atlas's age, the Velden airline): a
+related memory exists, so no similarity floor can tell them apart. That needs the end-to-end model check.
+
+### 9.3 Item vector cache (`1d3dc34`)
+- `src/main/vectorCache.ts`: `<userData>/memory-vectors.json` (atomic, 0600, quarantine). Entry key =
+  sha256(model id, revision, dtype, text), so a model, revision or dtype change, or a text edit, misses. Entries
+  for texts no longer in memory are pruned on each sync. `saveMemory` triggers a sync only if an embedder has
+  been registered (`setMemoryEmbedder`); nothing registers one at runtime.
+- Measured on the box (fp32, recall.v1 corpus, `Date.now()`): building the cache for 55 items took 237 ms;
+  cache file 446,265 bytes; then 50 queries with the cached embedder took 248 ms (5.0 ms/query, hit 43/44 at
+  k=5), against 172 ms/query uncached (section 6.3).
+
+## 10. Trade study: shipping the embedder (method: criteria and weights first, then scores, then conclusion)
+
+Question: how (if at all) should the local embedding model ship? Routine implementation choices are not
+part of this; it compares named alternatives, so the harness trade-study rule applies.
+
+### 10.1 Criteria and weights (fixed before scoring)
+| Criterion | Weight | 5 = best |
+|---|---|---|
+| Runtime privacy / no network | 25 | memory never needs the network |
+| Recall quality | 25 | best measured hit@k, paraphrase and stale handling |
+| App size impact | 15 | adds nothing to the download |
+| Evidence on target hardware (M1) | 15 | already shown to work on the Mac |
+| Runtime cost | 10 | lowest latency and memory per turn |
+| Effort and upkeep | 10 | least new code and moving parts |
+
+Score = sum(weight x rating) / 100. Ratings are my judgement from the evidence cited (assumption), not
+measurements.
+
+### 10.2 Options and ratings
+| Option | Privacy | Recall | Size | M1 evidence | Runtime | Effort | **Score** |
+|---|---|---|---|---|---|---|---|
+| A. Keep it off (BM25 + recency) | 5 | 2 | 5 | 5 | 5 | 5 | **4.25** |
+| B. Bundle fp32 (90.4 MB) | 5 | 5 | 2 | 3 | 4 | 3 | **3.95** |
+| C. Bundle q8 (23.0 MB, pending M1 validation) | 5 | 3 | 4 | 1 | 4 | 3 | **3.45** |
+| D. Download on first run, opt-in only | 2 | 5 | 5 | 3 | 4 | 2 | **3.55** |
+
+Computed with a short inline Python script (weights and ratings as in the tables; 4 options).
+
+Rating evidence:
+- Recall: A = 36/44 at k=5, paraphrase 0/7 (6.1). B = 43/44, paraphrase 7/7 (6.3). C = not measurable: q8
+  vectors were unstable on the box (6.3), so rated mid. All tuning-set numbers; held-out in section 11.
+- Size: byte counts from `stat` (6.3). The current packaged app size is **unknown** (not built on the box), so
+  the relative cost of +90.4 MB is unverified.
+- M1 evidence: A has no new model code. B: fp32 stable on x86 only. C: unstable on x86, untested on M1.
+  D: same model as B.
+- Runtime: 5.0 ms/query cached plus 172 ms/query uncached on the box (9.3); M1 and RAM unmeasured.
+- Privacy D: a first-run download **conflicts with the "no network" memory rule**. Even opt-in, it adds an
+  outbound request to huggingface.co and an integrity-check path. I found no justification that outweighs
+  bundling, so D is flagged, not recommended.
+
+### 10.3 Sensitivity
+If recall's weight is 35 and size's is 5 (others unchanged), B scores 4.25 and A 3.95, so the order flips. The
+decision hinges on how much paraphrase recall is worth against download size.
+
+### 10.4 Findings vs recommendation
+- Findings: the embedder fixes paraphrase misses on the tuning set (0/7 -> 7/7); fp32 is the only dtype that
+  ran stably here; the size cost and M1 behaviour are unmeasured.
+- Recommendation (to Dev CEO; a decision, not made here): **keep A (off) for this PR.** Revisit B once
+  (1) the M1 checklist (section 12) passes, (2) held-out numbers confirm the gain, and (3) the packaged app size
+  is known. Prefer C over B only if q8 is stable and matches fp32 recall on the M1. Do not pursue D.
