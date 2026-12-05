@@ -12,6 +12,8 @@ export interface StreamChatOptions {
   temperature?: number
   reasoningEffort?: ReasoningEffort
   messages: ChatTurn[]
+  /** Backend-specific fields (e.g. local thinking switches). Never overrides model/stream/messages. */
+  extraBody?: Record<string, unknown>
   fetchImpl?: typeof fetch
   signal?: AbortSignal
 }
@@ -42,6 +44,7 @@ export function chatCompletionsUrl(apiBaseUrl: string): string {
  */
 export function chatCompletionsBody(options: StreamChatOptions): Record<string, unknown> {
   const body: Record<string, unknown> = {
+    ...(options.extraBody ?? {}),
     model: options.model,
     stream: true,
     messages: options.messages
@@ -55,6 +58,13 @@ export function chatCompletionsBody(options: StreamChatOptions): Record<string, 
     body.reasoning_effort = options.reasoningEffort
   }
   return body
+}
+
+/** Keyless local servers (llama.cpp, MLX-LM, Ollama) get no Authorization header at all. */
+export function requestHeaders(apiKey: string): Record<string, string> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  if (apiKey.trim()) headers.Authorization = `Bearer ${apiKey}`
+  return headers
 }
 
 /**
@@ -72,10 +82,7 @@ export async function* streamChatCompletion(
   const endpoint = chatCompletionsUrl(options.apiBaseUrl)
   const response = await fetchImpl(endpoint, {
     method: 'POST',
-    headers: {
-      Authorization: `Bearer ${options.apiKey}`,
-      'Content-Type': 'application/json'
-    },
+    headers: requestHeaders(options.apiKey),
     body: JSON.stringify(chatCompletionsBody(options)),
     signal: options.signal
   })

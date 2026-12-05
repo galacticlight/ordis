@@ -1,0 +1,124 @@
+/**
+ * Keyless local OpenAI-compatible endpoint (gap G1).
+ *
+ * Privacy rule: the local tier may only ever talk to a loopback host. A non-loopback
+ * URL is refused before any request is made, so this module adds no off-machine traffic.
+ *
+ * Default ports (docs saved under ordis-research/local-inference/refs):
+ * - llama.cpp `llama-server`: `--port` default 9931 (tools/server/README.md:195)
+ * - MLX-LM `mlx_lm.server`: port 8080 on localhost (mlx_lm/SERVER.md:23)
+ * - Ollama OpenAI compatibility: http://localhost:11434/v1 (docs/api/openai-compatibility.mdx:51)
+ */
+
+import { isLocalProfileId, type LocalProfileId } from './localProfiles'
+
+export type LocalBackend = 'llamacpp' | 'mlx' | 'ollama'
+
+export const LOCAL_BACKEND_BASE_URLS: Record<LocalBackend, string> = {
+  llamacpp: 'http://127.0.0.1:9931/v1',
+  mlx: 'http://127.0.0.1:8080/v1',
+  ollama: 'http://127.0.0.1:11434/v1'
+}
+
+/** Probe budget. Loopback connect-refused returns in well under this; a hung server falls back fast. */
+export const LOCAL_PROBE_TIMEOUT_MS = 400
+/** Budget for the first streamed token from the local model before falling back (covers prompt eval). */
+export const LOCAL_FIRST_TOKEN_TIMEOUT_MS = 15000
+
+export function isLocalBackend(value: unknown): value is LocalBackend {
+  return value === 'llamacpp' || value === 'mlx' || value === 'ollama'
+}
+
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1'])
+
+/** True only for http(s) URLs whose host is loopback. Anything else is refused by the local tier. */
+export function isLoopbackUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+    if (parsed.username || parsed.password) return false
+    return LOOPBACK_HOSTS.has(parsed.hostname)
+  } catch {
+    return false
+  }
+}
+
+/** Configured base URL wins; empty means the backend default. */
+export function resolveLocalBaseUrl(backend: LocalBackend, configured: string): string {
+  const trimmed = configured.trim()
+  return (trimmed || LOCAL_BACKEND_BASE_URLS[backend]).replace(/\/+$/, '')
+}
+
+export interface LocalProbe {
+  ok: boolean
+  models: string[]
+  error?: string
+}
+
+/**
+ * GET {base}/models on loopback only, no Authorization header, hard timeout.
+ * Returns the advertised model ids so an empty `localModel` setting can use the loaded model.
+ */
+export async function probeLocal(
+  baseUrl: string,
+  options: { timeoutMs?: number; fetchImpl?: typeof fetch } = {}
+): Promise<LocalProbe> {
+  if (!isLoopbackUrl(baseUrl)) {
+    return { ok: false, models: [], error: 'local endpoint is not loopback; refused' }
+  }
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? LOCAL_PROBE_TIMEOUT_MS)
+  try {
+    const response = await fetchImpl(`${baseUrl.replace(/\/+$/, '')}/models`, { signal: controller.signal })
+    if (!response.ok) return { ok: false, models: [], error: `local health ${response.status}` }
+    const json = (await response.json().catch(() => ({}))) as { data?: { id?: unknown }[] }
+    const models = (json.data ?? []).map((row) => row.id).filter((id): id is string => typeof id === 'string')
+    return { ok: true, models }
+  } catch (error) {
+    if (controller.signal.aborted) return { ok: false, models: [], error: 'local probe timed out' }
+    return { ok: false, models: [], error: error instanceof Error ? error.message : 'local unreachable' }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export interface LocalSettingsFields {
+  localEnabled: boolean
+  localBackend: LocalBackend
+  localProfile: LocalProfileId
+  localBaseUrl: string
+  localModel: string
+}
+
+/** Coerce persisted/env/IPC values; unknown types fall back to defaults. Loopback is enforced at call time. */
+export function normalizeLocalSettings(
+  raw: Partial<Record<keyof LocalSettingsFields, unknown>>,
+  defaults: LocalSettingsFields
+): LocalSettingsFields {
+  return {
+    localEnabled: typeof raw.localEnabled === 'boolean' ? raw.localEnabled : defaults.localEnabled,
+    localBackend: isLocalBackend(raw.localBackend) ? raw.localBackend : defaults.localBackend,
+    localProfile: isLocalProfileId(raw.localProfile) ? raw.localProfile : defaults.localProfile,
+    localBaseUrl: typeof raw.localBaseUrl === 'string' ? raw.localBaseUrl.trim() : defaults.localBaseUrl,
+    localModel: typeof raw.localModel === 'string' ? raw.localModel.trim() : defaults.localModel
+  }
+}
+
+/** Env overrides: ORDIS_LOCAL=0|false disables; ORDIS_LOCAL_PROFILE, ORDIS_LOCAL_BACKEND, ORDIS_LOCAL_BASE_URL, ORDIS_LOCAL_MODEL. */
+export function localSettingsFromEnv(
+  env: Record<string, string | undefined>,
+  defaults: LocalSettingsFields
+): LocalSettingsFields {
+  const flag = env.ORDIS_LOCAL?.trim().toLowerCase()
+  return normalizeLocalSettings(
+    {
+      localEnabled: flag === undefined || flag === '' ? undefined : !(flag === '0' || flag === 'false' || flag === 'off'),
+      localBackend: env.ORDIS_LOCAL_BACKEND?.trim() || undefined,
+      localProfile: env.ORDIS_LOCAL_PROFILE?.trim() || undefined,
+      localBaseUrl: env.ORDIS_LOCAL_BASE_URL,
+      localModel: env.ORDIS_LOCAL_MODEL
+    },
+    defaults
+  )
+}

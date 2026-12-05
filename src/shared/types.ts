@@ -7,11 +7,23 @@ export interface ChatMessage {
   createdAt: number
 }
 
+import type { LocalBackend } from './llm/localEndpoint'
+import type { LocalProfileId } from './llm/localProfiles'
+
 export interface LlmSettings {
   apiBaseUrl: string
   apiKey: string
   model: string
   temperature: number
+  /** G1: try a keyless loopback OpenAI-compatible server before Harbor. */
+  localEnabled: boolean
+  localBackend: LocalBackend
+  /** RAM-tier model profile (G13); default is the 16 GB M1 profile. */
+  localProfile: LocalProfileId
+  /** Empty = backend default on 127.0.0.1. Non-loopback values are refused at call time. */
+  localBaseUrl: string
+  /** Overrides the profile's model; empty = profile model if the server lists it, else the server's first. */
+  localModel: string
 }
 
 export interface OverlaySettings {
@@ -49,6 +61,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   apiKey: '',
   model: HARBOR_MODEL,
   temperature: 0.85,
+  localEnabled: true,
+  localBackend: 'llamacpp',
+  localProfile: 'm1-16gb',
+  localBaseUrl: '',
+  localModel: '',
   alwaysOnTop: true,
   clickThroughIdle: true,
   captionsEnabled: true,
@@ -76,6 +93,11 @@ export interface PublicSettings {
   apiBaseUrl: string
   model: string
   temperature: number
+  localEnabled: boolean
+  localBackend: LocalBackend
+  localProfile: LocalProfileId
+  localBaseUrl: string
+  localModel: string
   alwaysOnTop: boolean
   clickThroughIdle: boolean
   captionsEnabled: boolean
