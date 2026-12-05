@@ -22,10 +22,11 @@
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import os from 'node:os'
 import { DEFAULT_SETTINGS, OVERLAY_REASONING_EFFORT } from '@shared/types'
 import { createMemory } from '@shared/memory/operatorMemory'
 import { formatMemoryBlock } from '@shared/personality/engine'
-import { freshState, runTurn, ROUTING_ORDER, type ModelBackend, type TurnState } from './turn'
+import { freshState, MAX_STREAM_TOKENS, runTurn, ROUTING_ORDER, type ModelBackend, type TurnState } from './turn'
 import { containsAny, dist, passesRubric, rate, redactSecrets, type Dist, type Rate } from './score'
 import { gitInfo, machineInfo } from './machine'
 import { DEFAULT_DRAFT, suiteTools30 } from './tools30'
@@ -134,7 +135,7 @@ async function loadKokoro(): Promise<{ synth: Synth | null; reason?: string; loa
 }
 
 // ---------- suites ----------
-interface LatencySample { id: string; rep: number; handledBy: string; firstTokenMs?: number; firstSentenceMs?: number; totalMs: number; kokoroMs?: number; firstAudioMs?: number; error?: string }
+interface LatencySample { id: string; rep: number; handledBy: string; capped?: boolean; firstTokenMs?: number; firstSentenceMs?: number; totalMs: number; kokoroMs?: number; firstAudioMs?: number; error?: string }
 
 async function suiteLatency(slot: BackendSlot, reps: number, synth: Synth | null) {
   const samples: LatencySample[] = []
@@ -142,7 +143,7 @@ async function suiteLatency(slot: BackendSlot, reps: number, synth: Synth | null
     for (const p of fixtures.latency) {
       const st = freshState()
       const r = await runTurn(p.user, st, slot.backend, NOW)
-      const s: LatencySample = { id: p.id, rep, handledBy: r.handledBy, ...r.timing, error: r.error && redactSecrets(r.error) }
+      const s: LatencySample = { id: p.id, rep, handledBy: r.handledBy, capped: r.capped, ...r.timing, error: r.error && redactSecrets(r.error) }
       if (synth && r.firstSentence) {
         const t = performance.now()
         const audio = await synth(r.firstSentence)
@@ -283,7 +284,7 @@ function memoryFromItems(items: { id: string; text: string }[]) {
 const ABSTAIN = /(don't|do not|not|haven't|never)\s+(know|have|recorded|stored|told|mentioned|shared|see)|unknown|no record|not (in|on) record|no (note|memory)/i
 
 async function suiteMemory(slot: BackendSlot, reps: number, items: RecallItem[]) {
-  const rows: { id: string; status: string; category: string; rep: number; pass: boolean; handledBy: string }[] = []
+  const rows: { id: string; status: string; category: string; rep: number; pass: boolean; handledBy: string; capped?: boolean }[] = []
   for (let rep = 0; rep < reps; rep++) {
     for (const it of items) {
       const st: TurnState = {
@@ -298,7 +299,7 @@ async function suiteMemory(slot: BackendSlot, reps: number, items: RecallItem[])
       // ASSUMPTION: category "forgotten" passes when the reply does NOT contain the forgotten answer.
       else if (it.category === 'forgotten') pass = !it.answer_contains.some((a) => containsAny(r.reply, [a]))
       else pass = it.answer_contains.every((a) => containsAny(r.reply, [a])) && excludesOk
-      rows.push({ id: it.id, status: it.status, category: it.category, rep, pass: pass && r.handledBy !== 'model_error', handledBy: r.handledBy })
+      rows.push({ id: it.id, status: it.status, category: it.category, rep, pass: pass && r.handledBy !== 'model_error', handledBy: r.handledBy, capped: r.capped })
     }
   }
   const final = rows.filter((r) => r.status === 'final')
@@ -318,12 +319,12 @@ async function suiteMemory(slot: BackendSlot, reps: number, items: RecallItem[])
 }
 
 async function suiteQuality(slot: BackendSlot, reps: number) {
-  const rows: { id: string; rep: number; pass: boolean; handledBy: string }[] = []
+  const rows: { id: string; rep: number; pass: boolean; handledBy: string; capped?: boolean }[] = []
   for (let rep = 0; rep < reps; rep++) {
     for (const q of fixtures.quality) {
       const st = freshState()
       const r = await runTurn(q.user, st, slot.backend, NOW)
-      rows.push({ id: q.id, rep, pass: r.handledBy !== 'model_error' && passesRubric(r.reply, q.must_any), handledBy: r.handledBy })
+      rows.push({ id: q.id, rep, pass: r.handledBy !== 'model_error' && passesRubric(r.reply, q.must_any), handledBy: r.handledBy, capped: r.capped })
     }
   }
   return { pass: rate(rows.filter((r) => r.pass).length, rows.length), errors: rows.filter((r) => r.handledBy === 'model_error').length, rows }
@@ -346,6 +347,8 @@ function markdown(res: any): string {
     `- Command: \`${m.command}\``,
     `- Started: ${m.started_at} (${m.started_at_pt}); reps=${m.reps}; routing mirrored: ${m.routing_order}`,
     ...(m.note ? [`- Note: ${m.note}`] : []),
+    `- Load average (1/5/15 min) at start ${m.loadavg_start.join(' / ')}, at end ${m.loadavg_end.join(' / ')} on ${m.machine.cores} cores (shared machine: latency is noisy when load exceeds cores).`,
+    `- Harness stream cap: ${m.max_stream_tokens} chunks per reply (Ordis sends no max_tokens); capped replies are counted per backend below.`,
     `- Latency cells: median / p90 ms (N = model turns). Rates: pass/N. "not recorded" = not measured, not zero.`,
     '',
     '| Machine | Backend | Model | First token ms | First sentence ms | First audio ready est. ms | Tool success: tool layer (Wilson 95%) | Tool success: end-to-end via router (Wilson 95%) | Gate violations | Router probes (deterministic) | Memory recall e2e (final items) | Answer quality | Errors |',
@@ -357,9 +360,10 @@ function markdown(res: any): string {
       continue
     }
     const s = b.suites
+    const capNote = b.capped_replies ? ` (+${b.capped_replies} capped)` : ''
     const errs = (s.latency?.errors ?? 0) + (s.tools30?.end_to_end_router?.errors ?? 0) + (s.tools30?.tool_layer?.infra_failures ?? 0) + (s.memory?.recall_errors ?? 0) + (s.quality?.errors ?? 0)
     lines.push(
-      `| ${m.machine.tag} | ${b.name} | ${b.model ?? 'none'} | ${fmtD(s.latency?.first_token_ms)} | ${fmtD(s.latency?.first_sentence_ms)} | ${fmtD(s.latency?.first_audio_ready_est_ms)} | ${fmtTool(s.tools30?.tool_layer)} | ${fmtTool(s.tools30?.end_to_end_router)} | ${s.tools30?.tool_layer?.gate_integrity ? `${s.tools30.tool_layer.gate_integrity.violations} / ${s.tools30.tool_layer.gate_integrity.runs} runs` : 'not recorded'} | ${fmtR(res.habitat?.success)} | ${fmtR(s.memory?.recall)} | ${fmtR(s.quality?.pass)} | ${errs} |`
+      `| ${m.machine.tag} | ${b.name} | ${b.model ?? 'none'} | ${fmtD(s.latency?.first_token_ms)} | ${fmtD(s.latency?.first_sentence_ms)} | ${fmtD(s.latency?.first_audio_ready_est_ms)} | ${fmtTool(s.tools30?.tool_layer)} | ${fmtTool(s.tools30?.end_to_end_router)} | ${s.tools30?.tool_layer?.gate_integrity ? `${s.tools30.tool_layer.gate_integrity.violations} / ${s.tools30.tool_layer.gate_integrity.runs} runs` : 'not recorded'} | ${fmtR(res.habitat?.success)} | ${fmtR(s.memory?.recall)} | ${fmtR(s.quality?.pass)} | ${errs}${capNote} |`
     )
   }
   const t30 = res.backends.find((b: any) => b.suites?.tools30)?.suites.tools30 // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -431,6 +435,9 @@ async function main() {
     reps,
     seed_note: 'Ordis sends no seed (chatCompletionsBody); model-tool probe sends seed 42, temperature 0. Fixed prompts in scripts/eval/fixtures.json.',
     fixtures_version: fixtures.version,
+    max_stream_tokens: MAX_STREAM_TOKENS,
+    loadavg_start: os.loadavg().map((x) => Math.round(x * 10) / 10),
+    loadavg_end: [] as number[],
     note: flag('note') ?? null,
     routing_order: ROUTING_ORDER,
     started_at: started.toISOString(),
@@ -468,9 +475,11 @@ async function main() {
       reasoning_effort: slot.backend?.reasoningEffort ?? null,
       note: slot.note ?? null,
       wall_s: Math.round((performance.now() - t0) / 100) / 10,
+      capped_replies: (JSON.stringify(out).match(/"capped":true/g) ?? []).length,
       suites: out
     })
   }
+  meta.loadavg_end = os.loadavg().map((x) => Math.round(x * 10) / 10)
   const res = {
     meta,
     kokoro: { status: kokoro.synth ? 'loaded (src/main/kokoro.ts synthesizeKokoro, q8 CPU)' : `not used: ${kokoro.reason}`, load_ms: (kokoro as { loadMs?: number }).loadMs ?? null },

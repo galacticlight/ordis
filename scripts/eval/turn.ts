@@ -40,6 +40,8 @@ export interface TurnTiming {
 
 export interface TurnResult {
   handledBy: 'canonical' | 'habitat' | 'offline' | 'model' | 'model_error'
+  /** true when the harness cut the stream at MAX_STREAM_TOKENS (Ordis sends no max_tokens; small local models can loop). */
+  capped?: boolean
   reply: string
   firstSentence?: string
   timing: TurnTiming
@@ -51,6 +53,9 @@ export function freshState(): TurnState {
 }
 
 let idCounter = 0
+
+/** Harness-side safety cap on streamed chunks per reply (env ORDIS_EVAL_MAX_STREAM_TOKENS, default 512). Recorded per turn as `capped`. */
+export const MAX_STREAM_TOKENS = Number(process.env.ORDIS_EVAL_MAX_STREAM_TOKENS || 512)
 
 export async function runTurn(
   text: string,
@@ -95,6 +100,9 @@ export async function runTurn(
 
   const messages = composeMessages(state.memory, state.history, trimmed)
   const live = new LiveCaptionGuard()
+  const controller = new AbortController()
+  let streamed = 0
+  let capped = false
   let firstTokenMs: number | undefined
   let firstSentenceMs: number | undefined
   let firstSentence: string | undefined
@@ -105,10 +113,16 @@ export async function runTurn(
       model: backend.model,
       temperature: backend.temperature,
       reasoningEffort: backend.reasoningEffort,
-      messages
+      messages,
+      signal: controller.signal
     })) {
       if (firstTokenMs === undefined) firstTokenMs = performance.now() - t0
       live.push(token)
+      if (++streamed >= MAX_STREAM_TOKENS) {
+        capped = true
+        controller.abort()
+        break
+      }
       if (firstSentenceMs === undefined && live.text.length > 0) {
         firstSentenceMs = performance.now() - t0
         firstSentence = live.text
@@ -119,7 +133,7 @@ export async function runTurn(
       firstSentenceMs = performance.now() - t0
       firstSentence = live.text
     }
-    return done({ handledBy: 'model', reply: live.text, firstSentence, timing: { firstTokenMs, firstSentenceMs } })
+    return done({ handledBy: 'model', reply: live.text, firstSentence, capped, timing: { firstTokenMs, firstSentenceMs } })
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     return done({ handledBy: 'model_error', reply: '', error: message.slice(0, 200) })
