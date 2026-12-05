@@ -102,12 +102,14 @@ const SHORT_FORM_INTENTS = new Set(['who', 'hello', 'thanks', 'recall', 'status'
 const WHO_RE = /\b(who are you|who is ordis|your name|what are you)\b/i
 const JOKE_RE = /\b(joke|witticism|pun|make me laugh)\b/i
 
-/** Honest line when no tier is reachable and no precept clearly matches (replaces a random unrelated canned line). */
-export const OFFLINE_UNANSWERED_UNLINKED =
-  'Operator, Ordis cannot answer that offline. Add a Harbor key in Settings, or start a local model, and Ordis will answer in full.'
+/**
+ * Honest line when no tier is reachable and no precept clearly matches (replaces a random unrelated canned line).
+ * Kept short on purpose: the overlay caption is 280 px wide with a 3.6em cap (overlay.css:58-77), so roughly 75
+ * characters is the most that fits in two lines. The longer setup steps live in the one-time notice (setupNotice.ts).
+ */
+export const OFFLINE_UNANSWERED_UNLINKED = "Ordis can't answer that offline. Add a Harbor key or start a local model."
 /** Same, when a Harbor key is stored but the link failed; always spoken after the "live link failed" prefix. */
-export const OFFLINE_UNANSWERED_LINKED =
-  'Ordis cannot answer that until a model is reachable. Check the Harbor link in Settings, or start a local model.'
+export const OFFLINE_UNANSWERED_LINKED = "Ordis can't answer that. Check the Harbor link or start a local model."
 
 export function offlineUnansweredReply(linked: boolean): string {
   return linked ? OFFLINE_UNANSWERED_LINKED : OFFLINE_UNANSWERED_UNLINKED

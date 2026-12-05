@@ -44,13 +44,16 @@ describe('offline: off-topic questions get the honest line, never an unrelated p
     }
   })
 
-  it('says it cannot answer offline and names both ways to fix it, in voice', () => {
-    expect(OFFLINE_UNANSWERED_UNLINKED).toMatch(/cannot answer that offline/)
-    expect(OFFLINE_UNANSWERED_UNLINKED).toMatch(/Harbor key in Settings/)
+  it("says it can't answer offline, names both fixes, stays in voice, and fits ~2 caption lines (QA N2)", () => {
+    expect(OFFLINE_UNANSWERED_UNLINKED).toMatch(/can't answer that offline/)
+    expect(OFFLINE_UNANSWERED_UNLINKED).toMatch(/Harbor key/)
     expect(OFFLINE_UNANSWERED_UNLINKED).toMatch(/local model/)
-    expect(OFFLINE_UNANSWERED_UNLINKED).toMatch(/Operator/)
-    expect(OFFLINE_UNANSWERED_LINKED).toMatch(/Harbor link in Settings/)
+    expect(OFFLINE_UNANSWERED_UNLINKED).toMatch(/^Ordis /)
+    expect(OFFLINE_UNANSWERED_LINKED).toMatch(/Harbor link/)
     expect(OFFLINE_UNANSWERED_LINKED).toMatch(/local model/)
+    // The old lines were 128 and 108 characters and rendered as 3 lines in the 280 px / 3.6em caption.
+    expect(OFFLINE_UNANSWERED_UNLINKED.length).toBeLessThanOrEqual(75)
+    expect(OFFLINE_UNANSWERED_LINKED.length).toBeLessThanOrEqual(75)
     expect(isClean(OFFLINE_UNANSWERED_UNLINKED)).toBe(true)
     expect(isClean(OFFLINE_UNANSWERED_LINKED)).toBe(true)
   })
