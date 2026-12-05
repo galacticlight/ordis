@@ -164,7 +164,7 @@ k=3). The shipped prompt uses k=5.
   measured with `Date.now()` around `runRetrievalEval`. Item vectors can be cached at save time (then one
   embedding per turn); Mac timing unmeasured.
 - The prompt path still uses BM25 + recency (embedder off by default, as asked; recency kept, see 6.2).
-  Turning the embedder on needs a Dev CEO / Prince decision on bundling ~90 MB (fp32) or validating q8
+  Turning the embedder on needs a Dev CEO / Operator decision on bundling ~90 MB (fp32) or validating q8
   on the M1, plus the vector cache.
 
 ## 7. Next-design improvements (from the measurements)
@@ -200,7 +200,7 @@ k=3). The shipped prompt uses k=5.
   writes nothing else when the copy fails (`:42-44`), then adds the new data (`:45-46`). The Ordis repo had no
   earlier migration code (`rg -n -i 'v4|v5|migrat'` over `*.ts`/`*.md` at `f0c48f9` found none).
 - Ordis mirror: `src/main/memoryMigration.ts` `loadAndMigrateMemory`: missing / quarantined (corrupt, unchanged
-  behaviour) / already-current / migrated / backup-failed. Copy = exact v1 bytes to `memory.v1.bak.json`
+  behaviour) / already-current / migrated / backup-failed / write-failed. Copy = exact v1 bytes to `memory.v1.bak.json`
   (atomic, 0600), never overwritten. On copy failure memory.json is untouched and the upgrade retries next start.
 - v2 = v1 fields unchanged + `schemaVersion: 2` + `itemMeta` (`{createdAt, migrated?}` keyed by
   `like:<text>`, `dislike:<text>`, `note:<text>`, `fact:<key>=<value>`; `src/shared/types.ts`
@@ -214,7 +214,18 @@ k=3). The shipped prompt uses k=5.
 - **Permissions (Dev CEO decision, PR #5):** memory.json is written 0600 (`PRIVATE_FILE_MODE`). An existing
   0644 memory.json or `memory.v1.bak.json` is chmod'd to 0600 on load and on migration; the same tightening
   applies to history.json, proposals.json, memory-vectors.json, and their `.corrupt-*` sidecars
-  (`src/main/privateFile.ts`).
+  (`src/main/privateFile.ts`). tasks.json is also written 0600 now and tightened on load.
+- **Degraded mode (Principal QA F1, `docs` addendum):** if the pre-migration copy or the final v2 write fails,
+  `loadMemoryGuarded` (`src/main/memoryMigration.ts`) never throws: it returns the upgraded memory in RAM,
+  logs one line, and sets `memoryDegraded`; `saveMemory` then skips writing memory.json for the session so a
+  v1 file is never overwritten without a copy. Consequence (by design, flagged): memories added in a degraded
+  session are not persisted; Settings shows a notice (`memory:status`). The next start retries the upgrade.
+  The `load-failed` branch is a defensive catch with no unit test (quarantine errors are already swallowed).
+- **Atomic write hardening (Principal QA N2):** temp name is random (`crypto.randomBytes(8)`), opened `wx`
+  at 0600, and the requested mode is applied with `fchmod` just before the rename, so a temp is never
+  world-readable and a stale temp is never reused. Default mode for other callers is still 0644.
+- **IPC sender check (Principal QA N4):** `history:clear`, `proposals:list|confirm|reject` and `memory:status`
+  trust only the Settings window's WebContents (`src/main/ipcSender.ts`, same rule as `fromOverlay` in PR #3).
 
 ### 9.2 Abstain floor — recorded negative result (removed from this PR)
 The floor shipped in `41977fa` and was **removed from the code** after held-out evaluation (Dev CEO
