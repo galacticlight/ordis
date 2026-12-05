@@ -276,7 +276,10 @@ function hour24FromClock(
 
 function finalizePrompt(text: string): string {
   // Duration/clock matches omit the preposition ("in 20 minutes", "at 5pm").
-  return clean(clean(text).replace(/^(?:in|for|at)\s+/i, '').replace(/\s+(?:in|for|at)$/i, ''))
+  const value = clean(clean(text).replace(/^(?:in|for|at)\s+/i, '').replace(/\s+(?:in|for|at)$/i, ''))
+  // A leftover that is only a preposition (bare "in 20 minutes") stays unlabeled, matching main.
+  if (/^(?:in|for|at)$/i.test(value)) return ''
+  return value
 }
 
 function extractPrompt(text: string): string {
@@ -397,7 +400,7 @@ export function looksLikeSchedule(text: string): boolean {
   }
   if (/\b((?:set\s+(?:a\s+)?)?(?:timer|reminder)|remind me)\b/i.test(text)) return true
   const trimmed = text.trim()
-  if (/^(?:please\s+)?in\s+/i.test(trimmed) && matchDuration(trimmed)) return true
+  if (/^(?:please\s+)?(?:in|for)\s+/i.test(trimmed) && matchDuration(trimmed)) return true
   if (/^(?:please\s+)?(?:remind me\s+)?at\s+\d/i.test(trimmed)) return true
   // "Don't let me forget to call mom in 30 minutes" — a reminder, not a forget command.
   if (isDontLetMeForget(text) && (matchDuration(text) || CLOCK_RE.test(text))) return true

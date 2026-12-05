@@ -7,6 +7,8 @@ import {
   advanceRecurringTask,
   createTaskClock,
   formatFireLine,
+  formatFoundryReply,
+  formatStatusReply,
   formatStewardInventory,
   handleHabitatTurn,
   isHelpQuery,
@@ -1227,6 +1229,84 @@ describe('regex router: trailing text labels a timer', () => {
     expect(hour.tasks[0]?.kind).toBe('timer')
     expect(hour.tasks[0]?.prompt).toBe('check the oven')
     expect(hour.tasks[0]?.dueAt).toBe(60 * 60_000)
+  })
+})
+
+describe('regex router: bare preposition+when stays unlabeled (QA F-1)', () => {
+  it('gives an empty prompt for "in 20 minutes", "for 20 minutes", and "at 5pm"', () => {
+    const in20 = parseSchedule('in 20 minutes', 0)
+    expect(in20?.kind).toBe('timer')
+    expect(in20?.prompt).toBe('')
+    expect(in20?.dueAt).toBe(20 * 60_000)
+
+    const for20 = parseSchedule('for 20 minutes', 0)
+    expect(for20?.kind).toBe('timer')
+    expect(for20?.prompt).toBe('')
+    expect(for20?.dueAt).toBe(20 * 60_000)
+
+    const now = Date.parse('2026-08-29T02:35:00.000Z')
+    const at = parseSchedule('at 5pm', now)
+    expect(at?.kind).toBe('reminder')
+    expect(at?.prompt).toBe('')
+  })
+
+  it('list, status, and fire speech have no stray leftover preposition', () => {
+    const turn = handleHabitatTurn({
+      text: 'in 20 minutes',
+      memory: createMemory(),
+      tasks: [],
+      now: 0,
+      id: () => 'bare-in'
+    })
+    expect(turn.handled).toBe(true)
+    expect(turn.tasks).toHaveLength(1)
+    const task = turn.tasks[0]
+    expect(task?.prompt).toBe('')
+    expect(task).toBeDefined()
+    if (!task) return
+
+    const list = formatFoundryReply([task], 0)
+    expect(list.toLowerCase()).not.toContain('a timer to in')
+    expect(list.toLowerCase()).toContain('a timer in 20 minutes')
+
+    const status = formatStatusReply(task, 0)
+    expect(status.toLowerCase()).not.toContain('the in timer')
+    expect(status.toLowerCase()).toContain('the soonest timer')
+
+    const fire = formatFireLine(task)
+    expect(fire).toBe('Operator, the timer is complete.')
+    expect(fire.toLowerCase()).not.toMatch(/complete\. in/)
+
+    const forTurn = handleHabitatTurn({
+      text: 'for 20 minutes',
+      memory: createMemory(),
+      tasks: [],
+      now: 0,
+      id: () => 'bare-for'
+    })
+    expect(forTurn.tasks[0]?.prompt).toBe('')
+    const forTask = forTurn.tasks[0]
+    expect(forTask).toBeDefined()
+    if (!forTask) return
+    expect(formatFoundryReply([forTask], 0).toLowerCase()).not.toContain('a timer to for')
+    expect(formatStatusReply(forTask, 0).toLowerCase()).not.toContain('the for timer')
+    expect(formatFireLine(forTask)).toBe('Operator, the timer is complete.')
+
+    const atNow = Date.parse('2026-08-29T02:35:00.000Z')
+    const atTurn = handleHabitatTurn({
+      text: 'at 5pm',
+      memory: createMemory(),
+      tasks: [],
+      now: atNow,
+      id: () => 'bare-at'
+    })
+    expect(atTurn.tasks[0]?.prompt).toBe('')
+    const atTask = atTurn.tasks[0]
+    expect(atTask).toBeDefined()
+    if (!atTask) return
+    expect(formatFoundryReply([atTask], atNow).toLowerCase()).not.toContain('a reminder to at')
+    expect(formatStatusReply(atTask, atNow).toLowerCase()).not.toContain('the at reminder')
+    expect(formatFireLine(atTask)).toBe('Operator, a reminder from Ordis.')
   })
 })
 
