@@ -3,6 +3,7 @@ import { leftoverPlain, packSecret, scrubSecretDisk, unpackSecret, type SecretBo
 import { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { writeFileAtomic } from './atomicWrite'
+import { readOrQuarantine } from './quarantineCorrupt'
 import {
   DEFAULT_SETTINGS,
   type AppSettings,
@@ -116,14 +117,7 @@ export function toPublicSettings(settings: AppSettings): PublicSettings {
 }
 
 export function loadMemory(): OperatorMemory {
-  if (!existsSync(memoryFile())) {
-    return createMemory()
-  }
-  try {
-    return parseMemoryJson(readFileSync(memoryFile(), 'utf8'))
-  } catch {
-    return createMemory()
-  }
+  return readOrQuarantine(memoryFile(), parseMemoryJson, createMemory())
 }
 
 export function saveMemory(memory: OperatorMemory): void {
@@ -141,12 +135,7 @@ function parseTaskDisk(raw: unknown): HabitatTask[] {
 }
 
 export function loadTasks(): HabitatTask[] {
-  if (!existsSync(tasksFile())) return []
-  try {
-    return parseTaskDisk(JSON.parse(readFileSync(tasksFile(), 'utf8')) as unknown)
-  } catch {
-    return []
-  }
+  return readOrQuarantine(tasksFile(), (raw) => parseTaskDisk(JSON.parse(raw) as unknown), [])
 }
 
 export function saveTasks(tasks: HabitatTask[]): void {
