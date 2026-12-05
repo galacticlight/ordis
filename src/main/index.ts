@@ -605,7 +605,7 @@ if (!gotLock) {
     loadPersonalityPack(personalityDir())
     settings = loadSettings()
     memory = loadMemory()
-    setKokoroCache(join(app.getPath('userData'), 'kokoro'))
+    setKokoroCache(join(app.getPath('userData'), 'kokoro'), { appVersion: app.getVersion() })
     primePackagedEspeakEnv()
     warmupKokoro()
     registerIpc()

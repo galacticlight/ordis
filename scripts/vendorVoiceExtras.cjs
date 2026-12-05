@@ -1,8 +1,9 @@
 "use strict"
 
 /**
- * Pack-time vendor: q8 Kokoro ONNX (onnx-community/Kokoro-82M-v1.0-ONNX) and
+ * Pack-time vendor: Kokoro ONNX (q8 + fp32; onnx-community/Kokoro-82M-v1.0-ONNX) and
  * a platform espeak-ng binary (+ dylibs/data on mac/linux). Do not commit the blobs.
+ * fp32 (model.onnx) is required on x86, where ORT's AMX int8 path corrupts q8.
  */
 
 const { execFileSync, spawnSync } = require("node:child_process")
@@ -31,6 +32,7 @@ const KOKORO_FILES = [
   "tokenizer.json",
   "tokenizer_config.json",
   "onnx/model_quantized.onnx",
+  "onnx/model.onnx",
   "voices/am_michael.bin",
   "voices/am_puck.bin"
 ]
