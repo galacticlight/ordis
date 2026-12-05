@@ -7,7 +7,12 @@ import { ensurePrivateFileAndSidecars, PRIVATE_FILE_MODE } from './privateFile'
 import { readOrQuarantine } from './quarantineCorrupt'
 import { clearHistoryFile, loadHistoryFile, saveHistoryFile } from './historyStore'
 import { loadProposalsFile, saveProposalsFile } from './proposalsStore'
-import { loadAndMigrateMemory, PRE_V2_BACKUP_NAME } from './memoryMigration'
+import {
+  loadMemoryGuarded,
+  newMemoryDiskState,
+  PRE_V2_BACKUP_NAME,
+  type MemoryDegradedReason
+} from './memoryMigration'
 import { loadVectorCache, saveVectorCache, syncVectorCache, type ModelSignature } from './vectorCache'
 import { itemsFromMemory, type Embedder } from '../shared/memory/retrieval'
 import type { MemoryProposal } from '../shared/memory/proposals'
@@ -134,9 +139,15 @@ export function toPublicSettings(settings: AppSettings): PublicSettings {
 
 export function loadMemory(): OperatorMemory {
   // Schema v2 upgrade (additive, pre-migration copy); corrupt files are still quarantined.
-  const { memory, result } = loadAndMigrateMemory(memoryFile(), join(dir(), PRE_V2_BACKUP_NAME))
-  if (result === 'backup-failed') console.error('Ordis memory v2 upgrade deferred: pre-migration copy could not be written')
-  return memory
+  // Never throws: a failed upgrade write puts memory in degraded (RAM-only) mode instead of aborting startup.
+  return loadMemoryGuarded(memoryFile(), join(dir(), PRE_V2_BACKUP_NAME), memoryDiskState, (m) => console.error(m))
+}
+
+const memoryDiskState = newMemoryDiskState()
+
+/** 'backup-failed' | 'write-failed' | 'load-failed' when memory is RAM-only this session, else null. */
+export function memoryDegradedReason(): MemoryDegradedReason | null {
+  return memoryDiskState.degraded
 }
 
 function vectorCacheFile(): string {
@@ -159,6 +170,8 @@ export async function refreshMemoryVectors(memory: OperatorMemory): Promise<void
 }
 
 export function saveMemory(memory: OperatorMemory): void {
+  // Degraded (RAM-only) mode: never overwrite a memory.json that could not be upgraded safely.
+  if (memoryDiskState.degraded) return
   writeFileAtomic(memoryFile(), serializeMemoryJson(memory), PRIVATE_FILE_MODE)
   if (memoryEmbedder) {
     refreshMemoryVectors(memory).catch((error: unknown) => {

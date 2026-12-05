@@ -122,7 +122,8 @@ describe('durable Operator memory across relaunch', () => {
     // Schema v2: parsing moved into the migration loader that store.ts calls.
     const migration = readFileSync(join(process.cwd(), 'src/main/memoryMigration.ts'), 'utf8')
     expect(migration).toContain('parseMemoryJson(raw)')
-    expect(store).toContain('loadAndMigrateMemory(')
+    expect(store).toContain('loadMemoryGuarded(')
+    expect(migration).toContain('loadAndMigrateMemory(')
     expect(store).toContain('memory.json')
     expect(main).toMatch(/memory = habitat\.memory\s*\n\s*saveMemory\(memory\)/)
     // G9 phase 2: implicit statements on the live path become pending proposals (saved only on confirm).

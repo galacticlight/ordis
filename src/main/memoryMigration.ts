@@ -17,7 +17,19 @@ export const PRE_V2_BACKUP_NAME = 'memory.v1.bak.json'
 export const MEMORY_BACKUP_MODE = PRIVATE_FILE_MODE
 export const MEMORY_FILE_MODE = PRIVATE_FILE_MODE
 
-export type MemoryMigrationResult = 'missing' | 'quarantined' | 'already-current' | 'migrated' | 'backup-failed'
+export type MemoryMigrationResult =
+  | 'missing'
+  | 'quarantined'
+  | 'already-current'
+  | 'migrated'
+  | 'backup-failed'
+  | 'write-failed'
+
+/** Injectable disk writer so tests can make the final migration write fail. */
+export interface MemoryIo {
+  writeFile: (file: string, data: string, mode?: number) => void
+}
+const defaultIo: MemoryIo = { writeFile: writeFileAtomic }
 
 /**
  * Load memory.json and, when it is v1, upgrade it to schema v2 (mirrors Nomo's additive v4 -> v5
@@ -28,11 +40,14 @@ export type MemoryMigrationResult = 'missing' | 'quarantined' | 'already-current
  *  4. v1 -> exact original bytes copied to `backupFile` (atomic, 0600) unless a copy already exists,
  *     then the additive v2 file is written atomically. If the copy fails, memory.json is left untouched
  *     and the upgraded memory is returned in RAM only.
+ *  5. If the final v2 write fails (disk full, read-only volume, rename error) -> same: v1 file and copy
+ *     stay untouched, upgraded memory is returned in RAM only with result 'write-failed' (never throws).
  */
 export function loadAndMigrateMemory(
   file: string,
   backupFile: string,
-  now = Date.now()
+  now = Date.now(),
+  io: MemoryIo = defaultIo
 ): { memory: OperatorMemory; result: MemoryMigrationResult } {
   if (!existsSync(file)) return { memory: createMemory(), result: 'missing' }
   let raw: string
@@ -53,11 +68,56 @@ export function loadAndMigrateMemory(
   if (version >= MEMORY_SCHEMA_VERSION) return { memory, result: 'already-current' }
   const upgraded = upgradeMemoryV1(memory, now)
   try {
-    if (!existsSync(backupFile)) writeFileAtomic(backupFile, raw, MEMORY_BACKUP_MODE)
+    if (!existsSync(backupFile)) io.writeFile(backupFile, raw, MEMORY_BACKUP_MODE)
     else ensureFileMode(backupFile, MEMORY_BACKUP_MODE)
   } catch {
     return { memory: upgraded, result: 'backup-failed' }
   }
-  writeFileAtomic(file, serializeMemoryJson(upgraded), MEMORY_FILE_MODE)
+  try {
+    io.writeFile(file, serializeMemoryJson(upgraded), MEMORY_FILE_MODE)
+  } catch {
+    return { memory: upgraded, result: 'write-failed' }
+  }
   return { memory: upgraded, result: 'migrated' }
+}
+
+/**
+ * Memory-degraded mode. While `reason` is set, memory lives in RAM only and memory.json is never
+ * written, so a v1 file that could not be upgraded (or whose pre-migration copy is missing) is never
+ * overwritten by a later save. The next app start retries the upgrade.
+ */
+export type MemoryDegradedReason = 'backup-failed' | 'write-failed' | 'load-failed'
+export interface MemoryDiskState {
+  degraded: MemoryDegradedReason | null
+}
+export function newMemoryDiskState(): MemoryDiskState {
+  return { degraded: null }
+}
+
+/** Startup-safe load: never throws. Sets `state.degraded` when the upgrade could not be made durable. */
+export function loadMemoryGuarded(
+  file: string,
+  backupFile: string,
+  state: MemoryDiskState,
+  log: (message: string) => void = () => {},
+  now = Date.now(),
+  io: MemoryIo = defaultIo
+): OperatorMemory {
+  state.degraded = null
+  try {
+    const { memory, result } = loadAndMigrateMemory(file, backupFile, now, io)
+    if (result === 'backup-failed' || result === 'write-failed') {
+      state.degraded = result
+      log(
+        result === 'backup-failed'
+          ? 'Ordis memory v2 upgrade deferred: pre-migration copy could not be written; memory is in-memory only this session and memory.json is left untouched'
+          : 'Ordis memory v2 upgrade deferred: memory.json could not be written; memory is in-memory only this session and memory.json and its pre-migration copy are left untouched'
+      )
+    }
+    return memory
+  } catch (error) {
+    state.degraded = 'load-failed'
+    log(`Ordis memory load failed (${error instanceof Error ? error.message : String(error)}); memory is in-memory only this session and memory.json is left untouched`)
+    return createMemory()
+  }
 }

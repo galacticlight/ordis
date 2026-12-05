@@ -91,7 +91,7 @@ describe('readOrQuarantine for memory.json and tasks.json', () => {
   it('store.ts loads memory through the v2 migration (which quarantines) and tasks through readOrQuarantine', () => {
     const store = readFileSync(join(process.cwd(), 'src/main/store.ts'), 'utf8')
     // Memory schema v2: loadAndMigrateMemory quarantines corrupt files itself (tests/memorySchemaV2.test.ts).
-    expect(store).toContain('loadAndMigrateMemory(memoryFile(), join(dir(), PRE_V2_BACKUP_NAME))')
+    expect(store).toContain('loadMemoryGuarded(memoryFile(), join(dir(), PRE_V2_BACKUP_NAME), memoryDiskState')
     expect(store).toContain('readOrQuarantine(tasksFile(),')
     expect(store).not.toMatch(/loadMemory[\s\S]*catch \{\s*return createMemory\(\)/)
     expect(store).not.toMatch(/loadTasks[\s\S]*catch \{\s*return \[\]/)

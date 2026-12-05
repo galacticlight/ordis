@@ -13,12 +13,19 @@ import {
   upgradeMemoryV1
 } from '@shared/memory/operatorMemory'
 import { itemsFromMemory, rankMemories } from '@shared/memory/retrieval'
-import { loadAndMigrateMemory, PRE_V2_BACKUP_NAME } from '../src/main/memoryMigration'
+import { writeFileAtomic } from '../src/main/atomicWrite'
+import {
+  loadAndMigrateMemory,
+  loadMemoryGuarded,
+  newMemoryDiskState,
+  PRE_V2_BACKUP_NAME,
+  type MemoryIo
+} from '../src/main/memoryMigration'
 
 /** A memory.json exactly as main @ b2bd97b wrote it: JSON.stringify(memory, null, 2), no schemaVersion. */
 const V1 = JSON.stringify(
   {
-    operatorName: 'Prince Thai',
+    operatorName: 'Operator',
     addressAs: 'Operator',
     notes: ['Dentist appointment is on Tuesday at 3 pm', 'kayak paddle', 'Dentist appointment moved to Thursday at 11 am'],
     likes: ['green tea', 'jazz'],
@@ -175,5 +182,87 @@ describe('old readers / downgrade', () => {
     writeFileSync(file, V1.replace('kayak paddle', 'kayak paddle (edited by old app)'))
     expect(loadAndMigrateMemory(file, bak, 6).result).toBe('migrated')
     expect(readFileSync(bak, 'utf8')).toBe(V1)
+  })
+})
+
+/** Writer that works for the pre-migration copy but fails for memory.json (the final v2 write). */
+const failFinalWrite: MemoryIo = {
+  writeFile: (target, data, mode) => {
+    if (target.endsWith('memory.json')) throw new Error('ENOSPC: simulated final write failure')
+    writeFileAtomic(target, data, mode)
+  }
+}
+
+describe('F1: a failing final migration write never aborts startup (QA merge-gate)', () => {
+  it("loadAndMigrateMemory returns 'write-failed' with the upgraded memory in RAM and does not throw", () => {
+    writeFileSync(file, V1)
+    const r = loadAndMigrateMemory(file, bak, 5, failFinalWrite)
+    expect(r.result).toBe('write-failed')
+    expect(r.memory.notes).toHaveLength(3)
+    expect(r.memory.itemMeta).toBeDefined()
+  })
+
+  it('leaves memory.json byte-identical v1, keeps a byte-identical backup, and leaves no temp files', () => {
+    writeFileSync(file, V1)
+    loadAndMigrateMemory(file, bak, 5, failFinalWrite)
+    expect(readFileSync(file, 'utf8')).toBe(V1)
+    expect(readFileSync(bak, 'utf8')).toBe(V1)
+    expect(readdirSync(dir).sort()).toEqual(['memory.json', PRE_V2_BACKUP_NAME].sort())
+  })
+
+  it('a real writeFileAtomic failure (target is a directory-blocked path) is handled the same way', () => {
+    writeFileSync(file, V1)
+    const real: MemoryIo = {
+      writeFile: (target, data, mode) =>
+        writeFileAtomic(target.endsWith('memory.json') ? join(dir, 'no-such-dir', 'memory.json') : target, data, mode)
+    }
+    const r = loadAndMigrateMemory(file, bak, 5, real)
+    expect(r.result).toBe('write-failed')
+    expect(readFileSync(file, 'utf8')).toBe(V1)
+  })
+
+  it('loadMemoryGuarded (the store.ts startup path) does not throw, logs, and enters degraded mode', () => {
+    writeFileSync(file, V1)
+    const state = newMemoryDiskState()
+    const logs: string[] = []
+    const memory = loadMemoryGuarded(file, bak, state, (m) => logs.push(m), 5, failFinalWrite)
+    expect(memory.notes).toHaveLength(3)
+    expect(state.degraded).toBe('write-failed')
+    expect(logs).toHaveLength(1)
+    expect(logs[0]).toMatch(/left untouched/)
+    expect(readFileSync(file, 'utf8')).toBe(V1)
+  })
+
+  it('a backup failure also enters degraded mode (so a later save cannot overwrite v1 with no copy)', () => {
+    writeFileSync(file, V1)
+    const state = newMemoryDiskState()
+    const r: MemoryIo = {
+      writeFile: () => {
+        throw new Error('EROFS')
+      }
+    }
+    const memory = loadMemoryGuarded(file, bak, state, () => {}, 5, r)
+    expect(state.degraded).toBe('backup-failed')
+    expect(memory.notes).toHaveLength(3)
+    expect(readFileSync(file, 'utf8')).toBe(V1)
+  })
+
+  it('the next start with a working disk upgrades normally (degraded mode is per session)', () => {
+    writeFileSync(file, V1)
+    loadMemoryGuarded(file, bak, newMemoryDiskState(), () => {}, 5, failFinalWrite)
+    const state = newMemoryDiskState()
+    const memory = loadMemoryGuarded(file, bak, state, () => {}, 6)
+    expect(state.degraded).toBeNull()
+    expect(memory.itemMeta).toBeDefined()
+    expect(JSON.parse(readFileSync(file, 'utf8')).schemaVersion).toBe(2)
+  })
+
+  it('store.ts uses the guarded loader and saveMemory refuses to write while degraded', () => {
+    const store = readFileSync(join(__dirname, '../src/main/store.ts'), 'utf8')
+    expect(store).toContain('loadMemoryGuarded(memoryFile(), join(dir(), PRE_V2_BACKUP_NAME), memoryDiskState')
+    expect(store).toMatch(
+      /export function saveMemory[\s\S]*?if \(memoryDiskState\.degraded\) return\s*\n\s*writeFileAtomic\(memoryFile\(\)/
+    )
+    expect(store).not.toMatch(/loadAndMigrateMemory\(/)
   })
 })
