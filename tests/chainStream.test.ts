@@ -6,11 +6,13 @@ import {
   describeProvider,
   resolveMaxTokens,
   streamWithFallback,
+  TOOL_CALL_BAD_ARGS,
+  TOOL_CALL_TRUNCATED,
   type ChainStreamRequest,
   type ChainOptions,
   type ChainEvent
 } from '@shared/llm/chain'
-import { chatHeaders, streamChatCompletion } from '@shared/llm/openaiCompatible'
+import { chatHeaders, LlmError, streamChatCompletion } from '@shared/llm/openaiCompatible'
 import { DEFAULT_MAX_TOKENS_CHAT, DEFAULT_MAX_TOKENS_TOOL, LOCAL_PROFILES } from '@shared/llm/localProfiles'
 
 // Bodies captured from streamWithFallback on 8f28e31 (no `stream` option) against a 127.0.0.1 mock.
@@ -350,5 +352,62 @@ describe('max_tokens caps', () => {
     expect(seen).toEqual([2048])
     expect(resolveMaxTokens({ ...localPlain, stream: toolsStream })).toBe(2048)
     expect(resolveMaxTokens({ ...localPlain, stream: toolsStream, maxTokens: 128 })).toBe(128)
+  })
+})
+
+describe('truncated or unparseable tool_calls', () => {
+  it('finishReason=length becomes a fault, does not fall back to Harbor after output started', async () => {
+    const calls: string[] = []
+    async function* stream(request: ChainStreamRequest): AsyncGenerator<unknown> {
+      calls.push(request.provider.tier)
+      yield {
+        type: 'tool_calls',
+        calls: [{ id: '1', name: 'stub_set_timer', argumentsRaw: '{"minutes":5}', args: { minutes: 5 } }],
+        finishReason: 'length'
+      }
+    }
+    const local = await serve(openAi(['x']))
+    await expect(
+      drain({
+        local: { enabled: true, backend: 'llamacpp', baseUrl: local.base, model: '' },
+        harbor: { apiBaseUrl: 'https://api.x.ai/v1', apiKey: 'k', model: 'grok-4.6' },
+        temperature: 0.5,
+        messages: [{ role: 'user', content: 'hello' }],
+        stream
+      })
+    ).rejects.toSatisfy((error: unknown) => error instanceof LlmError && error.message === TOOL_CALL_TRUNCATED)
+    expect(calls).toEqual(['local'])
+  })
+
+  it('unparseable tool argument JSON becomes a fault, not a call', async () => {
+    async function* stream(): AsyncGenerator<unknown> {
+      yield {
+        type: 'tool_calls',
+        calls: [{ id: '1', name: 'stub_set_timer', argumentsRaw: '{"minutes":', argsError: 'tool arguments were not valid JSON' }],
+        finishReason: 'tool_calls'
+      }
+    }
+    const local = await serve(openAi(['x']))
+    await expect(
+      drain({
+        ...localPlain,
+        local: { ...localPlain.local, baseUrl: local.base },
+        stream
+      })
+    ).rejects.toSatisfy((error: unknown) => error instanceof LlmError && error.message === TOOL_CALL_BAD_ARGS)
+  })
+
+  it('plain text truncated by length just ends the reply', async () => {
+    async function* stream(): AsyncGenerator<unknown> {
+      yield { type: 'text', text: 'Status is nominal.' }
+    }
+    const local = await serve(openAi(['x']))
+    const events = await drain({
+      ...localPlain,
+      local: { ...localPlain.local, baseUrl: local.base },
+      stream
+    })
+    expect(events.some((e) => e.type === 'token' && e.value === 'Status is nominal.')).toBe(true)
+    expect(events.some((e) => e.type === 'tier' && e.tier === 'local')).toBe(true)
   })
 })

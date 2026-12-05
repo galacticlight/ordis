@@ -305,14 +305,14 @@ describe('local endpoint config', () => {
       ollama: 'http://127.0.0.1:11434/v1'
     })
     expect(resolveLocalBaseUrl('ollama', '')).toBe('http://127.0.0.1:11434/v1')
-    expect(resolveLocalBaseUrl('mlx', 'http://localhost:9000/v1/')).toBe('http://localhost:9000/v1')
+    expect(resolveLocalBaseUrl('mlx', 'http://localhost:9000/v1/')).toBe('http://127.0.0.1:9000/v1')
   })
 
   it('loopback check', () => {
     for (const ok of ['http://127.0.0.1:8080/v1', 'http://[::1]:8080/v1']) {
       expect(isLoopbackUrl(ok)).toBe(true)
     }
-    expect(isLoopbackUrl('http://localhost:11434/v1')).toBe(false)
+    expect(isLoopbackUrl('http://localhost:11434/v1')).toBe(true)
     for (const bad of [
       'https://api.x.ai/v1',
       'http://192.168.1.2:8080/v1',
@@ -323,6 +323,27 @@ describe('local endpoint config', () => {
     ]) {
       expect(isLoopbackUrl(bad)).toBe(false)
     }
+  })
+
+  it('http://localhost:port is rewritten to 127.0.0.1 and used for the local tier; no other names', async () => {
+    const local = await serve(openAiMock(['from-loop']))
+    const port = new URL(local.base).port
+    const urls: string[] = []
+    const fetchImpl = ((input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      urls.push(url)
+      return globalThis.fetch(input, init)
+    }) as typeof fetch
+    const r = await collect(
+      options({ local: { baseUrl: `http://localhost:${port}/v1` }, fetchImpl })
+    )
+    expect(r.tier).toBe('local')
+    expect(r.text).toBe('from-loop')
+    expect(urls.length).toBeGreaterThan(0)
+    expect(urls.every((u) => u.startsWith(`http://127.0.0.1:${port}/`))).toBe(true)
+    expect(urls.every((u) => !u.includes('localhost'))).toBe(true)
+    expect(isLoopbackUrl('http://localhost.evil.com/v1')).toBe(false)
+    expect(isLoopbackUrl('http://[::1]:8080/v1')).toBe(true)
   })
 
   it('probe refuses non-loopback before fetching', async () => {
@@ -412,7 +433,7 @@ describe('local model profiles (G13)', () => {
 describe('isLoopback and provider descriptor (agent/tools seam)', () => {
   it('isLoopback reuses the localEndpoint loopback check', () => {
     expect(isLoopback('http://127.0.0.1:9931/v1')).toBe(true)
-    expect(isLoopback('http://localhost:11434/v1')).toBe(false)
+    expect(isLoopback('http://localhost:11434/v1')).toBe(true)
     expect(isLoopback('http://[::1]:8080/v1')).toBe(true)
     expect(isLoopback('https://api.x.ai/v1')).toBe(false)
     expect(isLoopback('http://192.168.1.2:8080/v1')).toBe(false)

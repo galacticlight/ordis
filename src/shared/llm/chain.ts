@@ -9,7 +9,7 @@
  * - `offline` is yielded as a tier with no tokens; the caller renders its canned precept reply.
  * - First-token timing is reported as an event only; nothing is sent anywhere (no telemetry).
  */
-import { chatHeaders, streamChatCompletion, type ChatTurn, type ReasoningEffort, type StreamChatOptions } from './openaiCompatible'
+import { chatHeaders, LlmError, streamChatCompletion, type ChatTurn, type ReasoningEffort, type StreamChatOptions } from './openaiCompatible'
 import { LOCAL_REDIRECT_BLOCKED, LOCAL_REDIRECT_ERROR, isRedirectFailure } from './fetchGuard'
 import {
   LOCAL_FIRST_TOKEN_TIMEOUT_MS,
@@ -23,7 +23,7 @@ import {
 
 export { isLoopback } from './localEndpoint'
 export { LOCAL_REDIRECT_BLOCKED, LOCAL_REDIRECT_ERROR, isRedirectFailure } from './fetchGuard'
-import { DEFAULT_LOCAL_PROFILE, LOCAL_PROFILES, parseTokenCap, profileMaxTokens, thinkingOffBody, type LocalProfileId } from './localProfiles'
+import { DEFAULT_LOCAL_PROFILE, LOCAL_PROFILES, parseTokenCap, profileMaxTokens, thinkingOffBody, tokenCapFromEnv, type LocalProfileId } from './localProfiles'
 
 export type ProviderTier = 'local' | 'harbor' | 'offline'
 
@@ -110,7 +110,7 @@ export interface ChainOptions {
 export function resolveMaxTokens(options: Pick<ChainOptions, 'local' | 'stream' | 'maxTokens'>): number {
   const explicit = parseTokenCap(options.maxTokens)
   if (explicit !== undefined) return explicit
-  const fromEnv = parseTokenCap(process.env.ORDIS_MAX_TOKENS)
+  const fromEnv = tokenCapFromEnv(process.env.ORDIS_MAX_TOKENS)
   if (fromEnv !== undefined) return fromEnv
   const profile = LOCAL_PROFILES[options.local.profile ?? DEFAULT_LOCAL_PROFILE]
   const toolTurn = typeof options.stream === 'function' && options.stream !== streamChatCompletion
@@ -154,9 +154,24 @@ function tokenFrom(item: unknown): string | undefined {
   return undefined
 }
 
+export const TOOL_CALL_TRUNCATED = 'tool call was truncated (finish_reason=length); not executed'
+export const TOOL_CALL_BAD_ARGS = 'tool call arguments were not valid JSON; not executed'
+
 function toChainEvent(item: unknown): ChainEvent {
   const token = tokenFrom(item)
-  return token !== undefined ? { type: 'token', value: token } : (item as ChainEvent)
+  if (token !== undefined) return { type: 'token', value: token }
+  const event = item as ChainEvent
+  if (event && event.type === 'tool_calls') {
+    const calls = Array.isArray(event.calls) ? event.calls : []
+    const truncated = event.finishReason === 'length'
+    const badArgs = calls.some(
+      (call) => call !== null && typeof call === 'object' && typeof (call as { argsError?: unknown }).argsError === 'string'
+    )
+    if (truncated || badArgs) {
+      throw new LlmError(truncated ? TOOL_CALL_TRUNCATED : TOOL_CALL_BAD_ARGS)
+    }
+  }
+  return event
 }
 
 async function* runAttempt(

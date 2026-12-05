@@ -351,6 +351,21 @@ describe('gate integrity through the full turn (stub write tool, real HTTP, chai
     expect(r.records[0].decision).toBe('confirmed')
   })
 
+  it('a write tool_call truncated with finish_reason=length never reaches the confirm gate or execute', async () => {
+    const truncated: string[][] = [[
+      sse({ tool_calls: [{ index: 0, id: 'w1', type: 'function', function: { name: 'stub_set_timer', arguments: '{"minutes":5}' } }] }, 'length'),
+      'data: [DONE]\n\n'
+    ]]
+    const { baseUrl } = await start(truncated)
+    const { buildRegistry, counter } = withStub()
+    const confirm = vi.fn(async () => true)
+    await expect(
+      runAgentTurn({ chain: localChain(baseUrl), messages, buildRegistry, confirm, onText: noop })
+    ).rejects.toThrow(/truncated \(finish_reason=length\)/)
+    expect(confirm).not.toHaveBeenCalled()
+    expect(counter.n).toBe(0)
+  })
+
   it('every write run in a turn has decision confirmed (integrity over mixed calls)', async () => {
     const { baseUrl } = await start([toolCallReply('r1', 'list_timers'), textReply('ok')])
     const r = await runAgentTurn({ chain: localChain(baseUrl), messages, buildRegistry: registryFor(), onText: noop })

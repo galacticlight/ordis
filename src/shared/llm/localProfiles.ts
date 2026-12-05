@@ -30,10 +30,47 @@ export const DEFAULT_MAX_TOKENS_CHAT = 512
 /** Tool-call JSON and arguments need more room than a spoken line. */
 export const DEFAULT_MAX_TOKENS_TOOL = 2048
 
+/** Inclusive upper bound for ORDIS_MAX_TOKENS and per-turn maxTokens overrides. */
+export const TOKEN_CAP_MAX = 32768
+
+/**
+ * Accepts only a finite integer in 1..32768. NaN, 0, negatives, decimals,
+ * empty, non-numeric, and values above TOKEN_CAP_MAX are rejected (undefined).
+ */
 export function parseTokenCap(value: unknown): number | undefined {
-  const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value.trim()) : NaN
-  if (!Number.isFinite(n) || n < 1) return undefined
-  return Math.floor(n)
+  if (typeof value === 'number') {
+    if (!Number.isInteger(value) || value < 1 || value > TOKEN_CAP_MAX) return undefined
+    return value
+  }
+  if (typeof value === 'string') {
+    const text = value.trim()
+    if (!/^[+]?\d+$/.test(text)) return undefined
+    const n = Number(text)
+    if (!Number.isInteger(n) || n < 1 || n > TOKEN_CAP_MAX) return undefined
+    return n
+  }
+  return undefined
+}
+
+let warnedInvalidEnvCap = false
+
+/** Parse ORDIS_MAX_TOKENS. Invalid values are ignored; at most one console warning per process. */
+export function tokenCapFromEnv(raw: string | undefined): number | undefined {
+  if (raw === undefined || raw.trim() === '') return undefined
+  const parsed = parseTokenCap(raw)
+  if (parsed !== undefined) return parsed
+  if (!warnedInvalidEnvCap) {
+    warnedInvalidEnvCap = true
+    console.warn(
+      `ORDIS_MAX_TOKENS=${JSON.stringify(raw)} is not a finite integer in 1..${TOKEN_CAP_MAX}; using the profile default`
+    )
+  }
+  return undefined
+}
+
+/** Test-only: reset the one-shot env warning. */
+export function resetTokenCapEnvWarning(): void {
+  warnedInvalidEnvCap = false
 }
 
 export function profileMaxTokens(profile: LocalProfile, kind: 'chat' | 'tool'): number {
