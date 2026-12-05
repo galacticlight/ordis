@@ -10,13 +10,12 @@ import { loadPersonalityPack } from '../shared/personality/pack'
 import { guardOutgoing } from '../shared/personality/traps'
 import { ingestOperatorUtterance } from '../shared/memory/operatorMemory'
 import { health, LlmError } from '../shared/llm/provider'
-import { HARBOR_UNLINKED, streamWithFallback, type ProviderTier } from '../shared/llm/chain'
+import { HARBOR_UNLINKED, streamWithFallback, type ChainEvent, type ProviderTier } from '../shared/llm/chain'
 import { normalizeLocalSettings, probeLocal, resolveLocalBaseUrl } from '../shared/llm/localEndpoint'
 import { createConfirmBroker } from '../shared/agent/confirmBroker'
 import { CONFIRM_TIMEOUT_MS } from '../shared/agent/confirmUi'
 import { createFileTools } from './fileTools'
 import { MAX_ROOTS, rejectRoot } from './fileSandbox'
-import { resolveAgentProvider } from '../shared/agent/provider'
 import { buildToolRegistry, selectChatMode } from '../shared/agent/toolset'
 import { runAgentTurn } from '../shared/agent/turn'
 import { loadMemory, loadSettings, loadTasks, saveMemory, saveSettings, saveTasks, toPublicSettings } from './store'
@@ -401,78 +400,61 @@ async function runChat(text: string): Promise<void> {
     const prefix = { value: '' }
     let tier: ProviderTier | null = null
     let harborFault: string | null = null
-    // G2: with agentToolsEnabled (default off) a tool-capable turn runs first; off = only the chain below, unchanged.
-    let plain = true
-    if (selectChatMode(settings) === 'agent') {
-      const target = await resolveAgentProvider(settings, OVERLAY_REASONING_EFFORT)
-      if (target && !abort.signal.aborted) {
-        plain = false
-        let started = false
-        try {
-          await runAgentTurn({
-            apiBaseUrl: target.apiBaseUrl,
-            apiKey: target.apiKey,
-            model: target.model,
-            temperature: settings.temperature,
-            reasoningEffort: target.reasoningEffort,
-            extraBody: target.extraBody,
-            messages,
-            registry: buildToolRegistry({
-              snapshot: () => habitatClock.snapshot(),
-              now: () => Date.now(),
-              provider: target.provider,
-              // Registered only if the provider is loopback AND roots exist (buildToolRegistry + createFileTools).
-              fileTools: createFileTools({ roots: settings.agentFileRoots })
-            }),
-            confirm: ({ toolName, summary }) => confirmBroker.request(toolName, summary, CONFIRM_TIMEOUT_MS),
-            signal: abort.signal,
-            onText: (text) => {
-              if (!started) {
-                started = true
-                sendOverlay('ordis:status', 'speaking')
-              }
-              for (const chunk of live.push(text)) sendOverlay('ordis:chunk', chunk)
-              speakLiveDelta(live.text, prefix)
-            },
-            onToolStatus: (line) => sendOverlay('ordis:chunk', { type: 'status', value: line })
-          })
-        } catch (error) {
-          // Nothing shown yet (e.g. provider rejected `tools`, or the local server died): run the whole turn through the chain.
-          if (live.text !== '' || abort.signal.aborted) throw error
-          plain = true
-        }
-      }
+    const chainConfig = {
+      local: {
+        enabled: settings.localEnabled,
+        backend: settings.localBackend,
+        profile: settings.localProfile,
+        baseUrl: settings.localBaseUrl,
+        model: settings.localModel
+      },
+      harbor: {
+        apiBaseUrl: settings.apiBaseUrl,
+        apiKey: settings.apiKey,
+        model: settings.model,
+        reasoningEffort: OVERLAY_REASONING_EFFORT
+      },
+      temperature: settings.temperature,
+      signal: abort.signal
     }
-    if (plain) {
-      for await (const event of streamWithFallback({
-        local: {
-          enabled: settings.localEnabled,
-          backend: settings.localBackend,
-          profile: settings.localProfile,
-          baseUrl: settings.localBaseUrl,
-          model: settings.localModel
-        },
-        harbor: {
-          apiBaseUrl: settings.apiBaseUrl,
-          apiKey: settings.apiKey,
-          model: settings.model,
-          reasoningEffort: OVERLAY_REASONING_EFFORT
-        },
-        temperature: settings.temperature,
+    const onChainEvent = (event: Extract<ChainEvent, { type: 'tier' | 'firstToken' }>): void => {
+      if (event.type === 'tier') {
+        tier = event.tier
+        harborFault = event.skipped.find((skip) => skip.tier === 'harbor' && skip.reason !== HARBOR_UNLINKED)?.reason ?? null
+        if (event.tier !== 'offline') sendOverlay('ordis:status', 'speaking')
+        return
+      }
+      // Local-only console mark for latency work (G1/R6); never sent off the machine.
+      console.info(`[ordis] first token via ${event.tier}: ${event.msFromRequest} ms from request, ${event.msFromTurn} ms from turn`)
+    }
+    if (selectChatMode(settings) === 'agent') {
+      // G2: agentToolsEnabled (default off). Tier choice and failure-before-output fallback are the chain's; no second fallback here.
+      await runAgentTurn({
+        chain: chainConfig,
         messages,
-        signal: abort.signal
-      })) {
-        if (event.type === 'tier') {
-          tier = event.tier
-          harborFault = event.skipped.find((skip) => skip.tier === 'harbor' && skip.reason !== HARBOR_UNLINKED)?.reason ?? null
-          if (event.tier !== 'offline') sendOverlay('ordis:status', 'speaking')
+        // File tools exist only if the provider is loopback AND roots exist (buildToolRegistry + createFileTools).
+        buildRegistry: (provider) =>
+          buildToolRegistry({
+            snapshot: () => habitatClock.snapshot(),
+            now: () => Date.now(),
+            provider,
+            fileTools: createFileTools({ roots: settings.agentFileRoots })
+          }),
+        confirm: ({ toolName, summary }) => confirmBroker.request(toolName, summary, CONFIRM_TIMEOUT_MS),
+        onChainEvent,
+        onText: (text) => {
+          for (const chunk of live.push(text)) sendOverlay('ordis:chunk', chunk)
+          speakLiveDelta(live.text, prefix)
+        },
+        onToolStatus: (line) => sendOverlay('ordis:chunk', { type: 'status', value: line })
+      })
+    } else {
+      for await (const event of streamWithFallback({ ...chainConfig, messages })) {
+        if (event.type === 'tier' || event.type === 'firstToken') {
+          onChainEvent(event)
           continue
         }
-        if (event.type === 'firstToken') {
-          // Local-only console mark for latency work (G1/R6); never sent off the machine.
-          console.info(`[ordis] first token via ${event.tier}: ${event.msFromRequest} ms from request, ${event.msFromTurn} ms from turn`)
-          continue
-        }
+        if (event.type !== 'token') continue // tool_calls belong to an injected tools stream, not the plain caption path
         for (const chunk of live.push(event.value)) sendOverlay('ordis:chunk', chunk)
         speakLiveDelta(live.text, prefix)
       }

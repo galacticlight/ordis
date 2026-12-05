@@ -1,11 +1,11 @@
 import type { ChatEvent } from '../llm/openaiCompatible'
-import type { OpenAiToolSpec, ParsedToolCall, WireMessage } from '../llm/toolCalls'
+import type { ParsedToolCall, WireMessage } from '../llm/toolCalls'
 import type { ToolExecutor, ToolRunRecord } from './executor'
 
 export interface AgentLoopOptions {
-  stream: (messages: WireMessage[], tools: OpenAiToolSpec[]) => AsyncIterable<ChatEvent>
+  /** One model round. `useTools` is false only for the final tool-less call; the stream decides which specs to send. */
+  stream: (messages: WireMessage[], useTools: boolean) => AsyncIterable<ChatEvent>
   executor: ToolExecutor
-  tools: OpenAiToolSpec[]
   messages: WireMessage[]
   /** Model round trips that may carry `tools`. After that one final tool-less call forces a text answer. */
   maxIterations?: number
@@ -35,10 +35,10 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
   const records: ToolRunRecord[] = []
   let iterations = 0
 
-  const turn = async (tools: OpenAiToolSpec[]): Promise<{ text: string; calls: ParsedToolCall[] }> => {
+  const turn = async (useTools: boolean): Promise<{ text: string; calls: ParsedToolCall[] }> => {
     let text = ''
     let calls: ParsedToolCall[] = []
-    for await (const event of options.stream(messages, tools)) {
+    for await (const event of options.stream(messages, useTools)) {
       if (event.type === 'text') {
         text += event.text
         options.onText?.(event.text)
@@ -52,7 +52,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
   while (iterations < maxIterations) {
     if (options.signal?.aborted) return { text: '', messages, records, iterations, stopReason: 'aborted' }
     iterations += 1
-    const { text, calls } = await turn(options.tools)
+    const { text, calls } = await turn(true)
     if (calls.length === 0) return { text, messages, records, iterations, stopReason: 'final' }
 
     messages.push({
@@ -79,6 +79,6 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
   }
 
   // Budget spent: one last call without tools so the user still gets a spoken answer.
-  const final = await turn([])
+  const final = await turn(false)
   return { text: final.text, messages, records, iterations, stopReason: 'max_iterations' }
 }

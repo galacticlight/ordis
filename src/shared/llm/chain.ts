@@ -9,7 +9,7 @@
  * - `offline` is yielded as a tier with no tokens; the caller renders its canned precept reply.
  * - First-token timing is reported as an event only; nothing is sent anywhere (no telemetry).
  */
-import { streamChatCompletion, type ChatTurn, type ReasoningEffort } from './openaiCompatible'
+import { chatHeaders, streamChatCompletion, type ChatTurn, type ReasoningEffort, type StreamChatOptions } from './openaiCompatible'
 import {
   LOCAL_FIRST_TOKEN_TIMEOUT_MS,
   LOCAL_PROBE_TIMEOUT_MS,
@@ -49,6 +49,21 @@ export type ChainEvent =
   | { type: 'tier'; tier: ProviderTier; provider: ProviderDescriptor; model?: string; skipped: TierSkip[] }
   | { type: 'firstToken'; tier: Exclude<ProviderTier, 'offline'>; msFromRequest: number; msFromTurn: number }
   | { type: 'token'; value: string }
+  /** Pass-through of streamChatEvents' tool_calls shape (ea9ea87). */
+  | { type: 'tool_calls'; calls: unknown; finishReason: string | null }
+
+/**
+ * One tier attempt. Extends StreamChatOptions so a tools caller can pass the object to streamChatEvents.
+ * `headers` is chatHeaders(apiKey) (no Authorization when the key is empty). Extra fields (headers,
+ * provider) are not part of the JSON body; the default stream must not change the body vs 8f28e31.
+ */
+export interface ChainStreamRequest extends StreamChatOptions {
+  headers: Record<string, string>
+  provider: ProviderDescriptor
+}
+
+/** Per-tier stream. Defaults to streamChatCompletion (string tokens). */
+export type ChainStream = (request: ChainStreamRequest) => AsyncIterable<unknown>
 
 export interface LocalTierConfig {
   enabled: boolean
@@ -79,6 +94,12 @@ export interface ChainOptions {
   signal?: AbortSignal
   fetchImpl?: typeof fetch
   now?: () => number
+  /**
+   * Injectable per-tier stream. Omitted, or set to streamChatCompletion, must send a request body
+   * byte-identical to the pre-injection chain (see tests/fixtures/chainRequestBodies.json).
+   * A tools caller passes `(request) => streamChatEvents({ ...request, tools })`.
+   */
+  stream?: ChainStream
 }
 
 export const HARBOR_UNLINKED = 'no Harbor key stored'
@@ -109,6 +130,20 @@ interface Attempt {
   firstTokenTimeoutMs: number
 }
 
+function tokenFrom(item: unknown): string | undefined {
+  if (typeof item === 'string') return item
+  if (item !== null && typeof item === 'object' && (item as { type?: unknown }).type === 'text') {
+    const text = (item as { text?: unknown }).text
+    if (typeof text === 'string') return text
+  }
+  return undefined
+}
+
+function toChainEvent(item: unknown): ChainEvent {
+  const token = tokenFrom(item)
+  return token !== undefined ? { type: 'token', value: token } : (item as ChainEvent)
+}
+
 async function* runAttempt(
   attempt: Attempt,
   options: ChainOptions,
@@ -123,7 +158,7 @@ async function* runAttempt(
   let timer: ReturnType<typeof setTimeout> | undefined
   let timedOut = false
   const requestStart = now()
-  const stream = streamChatCompletion({
+  const request: ChainStreamRequest = {
     apiBaseUrl: attempt.apiBaseUrl,
     apiKey: attempt.apiKey,
     model: attempt.model,
@@ -132,12 +167,15 @@ async function* runAttempt(
     extraBody: attempt.extraBody,
     messages: options.messages,
     fetchImpl: options.fetchImpl,
-    signal: controller.signal
-  })
+    signal: controller.signal,
+    headers: chatHeaders(attempt.apiKey),
+    provider: describeProvider(attempt.tier, attempt.apiBaseUrl)
+  }
+  const iterator = (options.stream ?? streamChatCompletion)(request)[Symbol.asyncIterator]()
   try {
-    let first: IteratorResult<string, void>
+    let first: IteratorResult<unknown>
     try {
-      const next = stream.next()
+      const next = iterator.next()
       if (attempt.firstTokenTimeoutMs > 0) {
         const deadline = new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
@@ -159,6 +197,8 @@ async function* runAttempt(
           ? error.message
           : 'failed'
       skipped.push({ tier: attempt.tier, reason })
+      // Do not await return(): a stream that ignores abort could hang and block fallback.
+      void iterator.return?.(undefined).catch(() => undefined)
       return false
     } finally {
       if (timer) clearTimeout(timer)
@@ -168,17 +208,19 @@ async function* runAttempt(
       return false
     }
     const firstAt = now()
-    yield { type: 'tier', tier: attempt.tier, provider: describeProvider(attempt.tier, attempt.apiBaseUrl), model: attempt.model, skipped: [...skipped] }
+    yield { type: 'tier', tier: attempt.tier, provider: request.provider, model: attempt.model, skipped: [...skipped] }
     yield {
       type: 'firstToken',
       tier: attempt.tier,
       msFromRequest: firstAt - requestStart,
       msFromTurn: firstAt - turnStart
     }
-    yield { type: 'token', value: first.value }
-    // From here on text is visible: errors propagate to the caller's fault path.
-    for await (const token of stream) {
-      yield { type: 'token', value: token }
+    yield toChainEvent(first.value)
+    // From here on output is visible: errors propagate to the caller's fault path.
+    while (true) {
+      const next = await iterator.next()
+      if (next.done) break
+      yield toChainEvent(next.value)
     }
     return true
   } finally {
