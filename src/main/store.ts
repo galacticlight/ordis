@@ -6,6 +6,7 @@ import { writeFileAtomic } from './atomicWrite'
 import { readOrQuarantine } from './quarantineCorrupt'
 import { clearHistoryFile, loadHistoryFile, saveHistoryFile } from './historyStore'
 import { loadProposalsFile, saveProposalsFile } from './proposalsStore'
+import { loadAndMigrateMemory, PRE_V2_BACKUP_NAME } from './memoryMigration'
 import type { MemoryProposal } from '../shared/memory/proposals'
 import {
   DEFAULT_SETTINGS,
@@ -13,7 +14,7 @@ import {
   type OperatorMemory,
   type PublicSettings
 } from '../shared/types'
-import { createMemory, parseMemoryJson, serializeMemoryJson } from '../shared/memory/operatorMemory'
+import { serializeMemoryJson } from '../shared/memory/operatorMemory'
 import { normalizeTasks, type HabitatTask } from '../shared/habitat/tasks'
 import type { ChatMessage } from '../shared/types'
 
@@ -129,7 +130,10 @@ export function toPublicSettings(settings: AppSettings): PublicSettings {
 }
 
 export function loadMemory(): OperatorMemory {
-  return readOrQuarantine(memoryFile(), parseMemoryJson, createMemory())
+  // Schema v2 upgrade (additive, pre-migration copy); corrupt files are still quarantined.
+  const { memory, result } = loadAndMigrateMemory(memoryFile(), join(dir(), PRE_V2_BACKUP_NAME))
+  if (result === 'backup-failed') console.error('Ordis memory v2 upgrade deferred: pre-migration copy could not be written')
+  return memory
 }
 
 export function saveMemory(memory: OperatorMemory): void {

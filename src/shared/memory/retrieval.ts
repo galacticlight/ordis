@@ -1,4 +1,5 @@
 import type { OperatorMemory } from '../types'
+import { memoryItemKey } from './operatorMemory'
 
 /**
  * Memory retrieval (G9 spike). Pure and Electron-free. Ranks memory items for a query and returns
@@ -11,9 +12,8 @@ export interface MemoryItem {
   id: string
   text: string
   /**
-   * Recency ordinal (larger = newer). OperatorMemory stores no per-item time; likes/dislikes/notes
-   * are append-only arrays, so the array index is the only recency signal on disk today.
-   * When absent, the item's position in the list passed to retrieval is used.
+   * Recency (larger = newer): ms epoch from memory schema v2 itemMeta (see itemsFromMemory), or an
+   * ordinal for legacy data. When absent, the item's position in the list passed to retrieval is used.
    */
   createdAt?: number
 }
@@ -33,10 +33,20 @@ export interface Retrieved {
 
 export function itemsFromMemory(memory: OperatorMemory): MemoryItem[] {
   const items: MemoryItem[] = []
-  memory.likes.forEach((v, i) => items.push({ id: `like:${i}`, text: `Operator likes ${v}`, createdAt: i }))
-  memory.dislikes.forEach((v, i) => items.push({ id: `dislike:${i}`, text: `Operator dislikes ${v}`, createdAt: i }))
-  memory.notes.forEach((v, i) => items.push({ id: `note:${i}`, text: v, createdAt: i }))
-  for (const [k, v] of Object.entries(memory.facts)) items.push({ id: `fact:${k}`, text: `${k}: ${v}` })
+  // Schema v2: createdAt from itemMeta. Items saved this turn and not stamped yet count as newest
+  // (memory.updatedAt). A legacy object without itemMeta falls back to append order.
+  const meta = memory.itemMeta
+  const at = (key: string, i: number): number => (meta ? (meta[key]?.createdAt ?? memory.updatedAt) : i)
+  memory.likes.forEach((v, i) =>
+    items.push({ id: `like:${i}`, text: `Operator likes ${v}`, createdAt: at(memoryItemKey('like', v), i) })
+  )
+  memory.dislikes.forEach((v, i) =>
+    items.push({ id: `dislike:${i}`, text: `Operator dislikes ${v}`, createdAt: at(memoryItemKey('dislike', v), i) })
+  )
+  memory.notes.forEach((v, i) => items.push({ id: `note:${i}`, text: v, createdAt: at(memoryItemKey('note', v), i) }))
+  Object.entries(memory.facts).forEach(([k, v], i) =>
+    items.push({ id: `fact:${k}`, text: `${k}: ${v}`, createdAt: at(memoryItemKey('fact', v, k), i) })
+  )
   return items
 }
 
