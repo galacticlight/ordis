@@ -13,7 +13,7 @@ import type { MemoryProposal } from '@shared/memory/proposals'
 
 const V1 = JSON.stringify(
   {
-    operatorName: 'Prince Thai',
+    operatorName: 'Operator',
     addressAs: 'Operator',
     notes: ['the foundry is loud'],
     likes: [],

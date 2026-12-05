@@ -16,6 +16,7 @@ beforeEach(() => {
 afterEach(() => guard.restore())
 
 const SMALL = createMemory({
+  operatorName: 'Operator',
   likes: ['green tea'],
   dislikes: ['loud music'],
   notes: ['the foundry is loud after midnight'],
@@ -23,6 +24,7 @@ const SMALL = createMemory({
 }) // 5 items
 
 const LARGE = createMemory({
+  operatorName: 'Operator',
   likes: ['green tea', 'jazz records'],
   dislikes: ['loud music', 'cold coffee'],
   notes: [
@@ -43,7 +45,7 @@ describe('memory injection in composeMessages', () => {
     expect(formatAllMemory(SMALL)).toBe(
       [
         'Preferred address: Operator',
-        'Operator true name (rarely use): Prince Thai',
+        'Operator true name (rarely use): Operator',
         'Likes: green tea',
         'Dislikes: loud music',
         'Notes:\n- the foundry is loud after midnight',
