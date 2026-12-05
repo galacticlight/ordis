@@ -127,11 +127,20 @@ export function streamText(text: string): StreamChunk[] {
 }
 
 
-const SENTENCE = /[.!?]+(?:['")\]]+)?(?:\s+|$)/
+const SENTENCE = /[.!?…]+(?:['")\]]+)?(?:\s+|$)/g
+
+function isEllipsisRun(matched: string): boolean {
+  const run = /^[.!?…]+/.exec(matched)?.[0] ?? ''
+  return /^(\.{2,}|…+)$/.test(run)
+}
 
 function nextSentence(text: string, forceRest: boolean): { sentence: string; rest: string } | null {
-  const match = text.match(SENTENCE)
-  if (match && match.index !== undefined) {
+  const re = new RegExp(SENTENCE.source, SENTENCE.flags)
+  let match: RegExpExecArray | null
+  while ((match = re.exec(text)) !== null) {
+    if (isEllipsisRun(match[0])) {
+      continue
+    }
     const end = match.index + match[0].length
     if (end > 0) {
       return { sentence: text.slice(0, end), rest: text.slice(end) }

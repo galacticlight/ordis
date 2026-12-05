@@ -11,13 +11,18 @@ export const MEMORY_PRECEPT =
 export function buildSystemPrompt(memoryBlock: string): string {
   const pack = getPack()
   const shots = pack.few_shot
-    .slice(0, 6)
+    .slice(0, 8)
     .map((s) => `Operator: ${s.user}\nOrdis: ${s.assistant}`)
     .join('\n\n')
   const few = shots.length > 0 ? `\n\nFEW-SHOT (match this voice; do not copy blindly)\n${shots}` : ''
+  const acks = pack.task_acks.slice(0, 4)
+  const ackBlock =
+    acks.length > 0
+      ? `\n\nOCCASIONAL TASK VOICE (use sparingly when acknowledging work the Operator asked for, or when a messy or tedious topic invites it; never on forget, delete, timers, reminders, errors, or offline honesty)\n${acks.map((line) => `- ${line}`).join('\n')}`
+      : ''
   const trimmed = memoryBlock.trim()
   const memory = trimmed.length > 0 ? `\n\n${MEMORY_PRECEPT}\n${trimmed}` : ''
-  return `${pack.system_prompt}${few}${memory}`
+  return `${pack.system_prompt}${few}${ackBlock}${memory}`
 }
 
 export const REQUIRED_PRECEPT_FRAGMENTS: readonly string[] = [

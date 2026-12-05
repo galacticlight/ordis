@@ -50,6 +50,8 @@ export interface PersonalityPack {
   greetings: string[]
   idle: string[]
   fallbacks: string[]
+  /** Occasional theatrical task acknowledgements for the system prompt. Not used as offline routing. */
+  task_acks: string[]
   intents: Intent[]
   offline_notice: string
   lore: LoreFact[]
@@ -101,6 +103,7 @@ export function loadPersonalityPack(dir?: string): PersonalityPack {
     greetings: raw.greetings ?? [],
     idle: raw.idle ?? [],
     fallbacks: raw.fallbacks ?? [],
+    task_acks: raw.task_acks ?? [],
     intents: raw.intents ?? [],
     seals: raw.seals ?? [],
     style: {
@@ -141,6 +144,7 @@ export function spokenFixtureLines(pack: PersonalityPack = getPack()): string[] 
     ...pack.greetings,
     ...pack.idle,
     ...pack.fallbacks,
+    ...pack.task_acks,
     ...pack.few_shot.map((s) => s.assistant),
     ...pack.intents.map((i) => i.reply),
     ...pack.lore.map((l) => l.text)

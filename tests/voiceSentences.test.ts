@@ -65,6 +65,17 @@ describe('splitSentences', () => {
     ])
   })
 
+  it('keeps a theatrical ...uh, slip in one spoken chunk', () => {
+    const line =
+      'Tedious, is it not, Operator? Ordis would enjoy SCRAPPING THIS ...uh, tidying the desk, but sadly this... clutter still serves you and your projects. A necessary evil.'
+    const chunks = splitSentences(line)
+    const withSlip = chunks.find((c) => c.includes('SCRAPPING THIS'))
+    expect(withSlip).toBeDefined()
+    expect(withSlip).toContain('SCRAPPING THIS ...uh, tidying the desk')
+    expect(withSlip).toContain('this... clutter still serves you and your projects.')
+    expect(chunks.join(' ')).toBe(line)
+  })
+
   it('splits paragraph breaks and keeps list markers attached', () => {
     expect(splitSentences('First paragraph without punctuation\n\nSecond paragraph follows here.')).toEqual([
       'First paragraph without punctuation',

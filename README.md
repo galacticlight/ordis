@@ -105,7 +105,7 @@ tests/            vitest — traps, loyalty, precepts, memory, SSE parser, radio
 
 - **UI thread:** rAF cube + DOM. No LLM work. Tokens arrive over IPC.
 - **Idle:** cube skips every other frame, backgroundThrottling on, WebGL low-power.
-- **Speech faults:** traps.ts detects capital-letter rage splices. Product is off; CI fails if they return. Asking to perform that voice is refused in-character.
+- **Speech faults:** traps.ts detects capital-letter rage splices, gore, and buried-self speech. A brief ALL-CAPS outburst immediately repaired with "...uh," is a permitted occasional theatrical slip in the system prompt, never in forget, timer, reminder, error, or offline-honesty lines. Uncorrected rage still fails CI. Asking to perform a broken voice is refused in-character. There is no runtime fault injector.
 
 ## Scripts
 
