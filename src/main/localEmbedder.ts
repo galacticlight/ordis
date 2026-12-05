@@ -4,6 +4,8 @@ import type { Embedder } from '../shared/memory/retrieval'
 
 /** Default sentence-embedding model (Apache-2.0; not bundled yet — see docs/memory-v2.md). */
 export const EMBED_MODEL_ID = 'Xenova/all-MiniLM-L6-v2'
+/** Hub revision the eval copy was fetched at (part of the vector-cache key). */
+export const EMBED_REVISION = '751bff37182d3f1213fa05d7196b954e230abad9'
 /**
  * fp32 = onnx/model.onnx (90,387,606 bytes at revision 751bff3); q8 = onnx/model_quantized.onnx
  * (22,972,370 bytes). Default fp32: on the x86 eval box, q8 returned different (sometimes garbage,

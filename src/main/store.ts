@@ -7,6 +7,8 @@ import { readOrQuarantine } from './quarantineCorrupt'
 import { clearHistoryFile, loadHistoryFile, saveHistoryFile } from './historyStore'
 import { loadProposalsFile, saveProposalsFile } from './proposalsStore'
 import { loadAndMigrateMemory, PRE_V2_BACKUP_NAME } from './memoryMigration'
+import { loadVectorCache, saveVectorCache, syncVectorCache, type ModelSignature } from './vectorCache'
+import { itemsFromMemory, type Embedder } from '../shared/memory/retrieval'
 import type { MemoryProposal } from '../shared/memory/proposals'
 import {
   DEFAULT_SETTINGS,
@@ -136,8 +138,32 @@ export function loadMemory(): OperatorMemory {
   return memory
 }
 
+function vectorCacheFile(): string {
+  return join(dir(), 'memory-vectors.json')
+}
+
+/** Off by default: no embedder is registered at runtime until the bundling decision (docs/memory-v2.md). */
+let memoryEmbedder: { embedder: Embedder; sig: ModelSignature } | null = null
+
+export function setMemoryEmbedder(next: { embedder: Embedder; sig: ModelSignature } | null): void {
+  memoryEmbedder = next
+}
+
+/** Bring memory-vectors.json in line with the saved memory (embed new texts, prune removed ones). */
+export async function refreshMemoryVectors(memory: OperatorMemory): Promise<void> {
+  if (!memoryEmbedder) return
+  const texts = itemsFromMemory(memory).map((i) => i.text)
+  const { cache } = await syncVectorCache(loadVectorCache(vectorCacheFile()), texts, memoryEmbedder.embedder, memoryEmbedder.sig)
+  saveVectorCache(vectorCacheFile(), cache)
+}
+
 export function saveMemory(memory: OperatorMemory): void {
   writeFileAtomic(memoryFile(), serializeMemoryJson(memory))
+  if (memoryEmbedder) {
+    refreshMemoryVectors(memory).catch((error: unknown) => {
+      console.error('Ordis memory vector refresh missed:', error instanceof Error ? error.message : String(error))
+    })
+  }
 }
 
 function parseTaskDisk(raw: unknown): HabitatTask[] {
