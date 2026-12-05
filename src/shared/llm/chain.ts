@@ -10,6 +10,7 @@
  * - First-token timing is reported as an event only; nothing is sent anywhere (no telemetry).
  */
 import { chatHeaders, streamChatCompletion, type ChatTurn, type ReasoningEffort, type StreamChatOptions } from './openaiCompatible'
+import { LOCAL_REDIRECT_BLOCKED, LOCAL_REDIRECT_ERROR, isRedirectFailure } from './fetchGuard'
 import {
   LOCAL_FIRST_TOKEN_TIMEOUT_MS,
   LOCAL_PROBE_TIMEOUT_MS,
@@ -21,6 +22,7 @@ import {
 } from './localEndpoint'
 
 export { isLoopback } from './localEndpoint'
+export { LOCAL_REDIRECT_BLOCKED, LOCAL_REDIRECT_ERROR, isRedirectFailure } from './fetchGuard'
 import { DEFAULT_LOCAL_PROFILE, LOCAL_PROFILES, thinkingOffBody, type LocalProfileId } from './localProfiles'
 
 export type ProviderTier = 'local' | 'harbor' | 'offline'
@@ -149,7 +151,7 @@ async function* runAttempt(
   options: ChainOptions,
   turnStart: number,
   skipped: TierSkip[]
-): AsyncGenerator<ChainEvent, boolean, unknown> {
+): AsyncGenerator<ChainEvent, 'ok' | 'skip' | 'halt', unknown> {
   const now = options.now ?? Date.now
   const controller = new AbortController()
   const outer = options.signal
@@ -191,6 +193,11 @@ async function* runAttempt(
       }
     } catch (error) {
       if (outer?.aborted) throw abortedError()
+      if (isRedirectFailure(error) && attempt.tier === 'local') {
+        skipped.push({ tier: 'local', reason: LOCAL_REDIRECT_ERROR })
+        void iterator.return?.(undefined).catch(() => undefined)
+        return 'halt'
+      }
       const reason = timedOut
         ? `no first token within ${attempt.firstTokenTimeoutMs} ms`
         : error instanceof Error
@@ -199,13 +206,13 @@ async function* runAttempt(
       skipped.push({ tier: attempt.tier, reason })
       // Do not await return(): a stream that ignores abort could hang and block fallback.
       void iterator.return?.(undefined).catch(() => undefined)
-      return false
+      return 'skip'
     } finally {
       if (timer) clearTimeout(timer)
     }
     if (first.done) {
       skipped.push({ tier: attempt.tier, reason: 'empty stream' })
-      return false
+      return 'skip'
     }
     const firstAt = now()
     yield { type: 'tier', tier: attempt.tier, provider: request.provider, model: attempt.model, skipped: [...skipped] }
@@ -222,7 +229,7 @@ async function* runAttempt(
       if (next.done) break
       yield toChainEvent(next.value)
     }
-    return true
+    return 'ok'
   } finally {
     outer?.removeEventListener('abort', onOuterAbort)
   }
@@ -252,13 +259,18 @@ export async function* streamWithFallback(options: ChainOptions): AsyncGenerator
       if (options.signal?.aborted) throw abortedError()
       if (!probe.ok) {
         skipped.push({ tier: 'local', reason: probe.error ?? 'local unreachable' })
+        if (probe.redirect || probe.error === LOCAL_REDIRECT_ERROR) {
+          skipped.push({ tier: 'harbor', reason: LOCAL_REDIRECT_BLOCKED })
+          yield { type: 'tier', tier: 'offline', provider: describeProvider('offline'), skipped: [...skipped] }
+          return
+        }
       } else {
         const profile = LOCAL_PROFILES[options.local.profile ?? DEFAULT_LOCAL_PROFILE]
         const model = pickLocalModel(options.local.model, profile.models[options.local.backend], probe.models)
         if (!model) {
           skipped.push({ tier: 'local', reason: 'no local model configured or listed' })
         } else {
-          const done = yield* runAttempt(
+          const outcome = yield* runAttempt(
             {
               tier: 'local',
               apiBaseUrl: baseUrl,
@@ -271,14 +283,19 @@ export async function* streamWithFallback(options: ChainOptions): AsyncGenerator
             turnStart,
             skipped
           )
-          if (done) return
+          if (outcome === 'ok') return
+          if (outcome === 'halt') {
+            skipped.push({ tier: 'harbor', reason: LOCAL_REDIRECT_BLOCKED })
+            yield { type: 'tier', tier: 'offline', provider: describeProvider('offline'), skipped: [...skipped] }
+            return
+          }
         }
       }
     }
   }
 
   if (options.harbor.apiKey.trim() && options.harbor.apiBaseUrl.trim()) {
-    const done = yield* runAttempt(
+    const outcome = yield* runAttempt(
       {
         tier: 'harbor',
         apiBaseUrl: options.harbor.apiBaseUrl,
@@ -291,7 +308,7 @@ export async function* streamWithFallback(options: ChainOptions): AsyncGenerator
       turnStart,
       skipped
     )
-    if (done) return
+    if (outcome === 'ok') return
   } else {
     skipped.push({ tier: 'harbor', reason: HARBOR_UNLINKED })
   }

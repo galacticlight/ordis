@@ -65,7 +65,8 @@ async function firstTokenMs(base, model, backend, timeoutMs) {
         max_tokens: 48,
         messages: [{ role: 'user', content: PROMPT }]
       }),
-      signal: controller.signal
+      signal: controller.signal,
+      redirect: 'error'
     })
     if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`)
     const reader = res.body.getReader()

@@ -1,4 +1,5 @@
 import { ToolCallAccumulator, type OpenAiToolSpec, type ParsedToolCall, type WireMessage } from './toolCalls'
+import { NO_REDIRECT } from './fetchGuard'
 
 export type { OpenAiToolSpec, ParsedToolCall, WireMessage } from './toolCalls'
 
@@ -102,7 +103,8 @@ export async function* streamChatCompletion(
     method: 'POST',
     headers: chatHeaders(options.apiKey),
     body: JSON.stringify(chatCompletionsBody(options)),
-    signal: options.signal
+    signal: options.signal,
+    ...NO_REDIRECT
   })
 
   if (!response.ok) {
@@ -240,8 +242,7 @@ export async function* streamChatEvents(
     body: JSON.stringify(chatCompletionsBody(options)),
     signal: options.signal,
     // Do not follow: a 3xx to another origin would resend this POST, which may include tool results.
-    // streamChatCompletion's fetch (G1-owned, ~:101) is left for PR #2's redirect: 'error'.
-    redirect: 'error'
+    ...NO_REDIRECT
   })
   if (!response.ok) {
     const body = await response.text().catch(() => '')

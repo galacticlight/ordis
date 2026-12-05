@@ -11,6 +11,7 @@
  */
 
 import { isLocalProfileId, type LocalProfileId } from './localProfiles'
+import { LOCAL_REDIRECT_ERROR, NO_REDIRECT, isRedirectFailure } from './fetchGuard'
 
 export type LocalBackend = 'llamacpp' | 'mlx' | 'ollama'
 
@@ -58,6 +59,8 @@ export interface LocalProbe {
   ok: boolean
   models: string[]
   error?: string
+  /** True when the /models probe was refused because the server issued a redirect. */
+  redirect?: boolean
 }
 
 /**
@@ -75,12 +78,13 @@ export async function probeLocal(
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? LOCAL_PROBE_TIMEOUT_MS)
   try {
-    const response = await fetchImpl(`${baseUrl.replace(/\/+$/, '')}/models`, { signal: controller.signal })
+    const response = await fetchImpl(`${baseUrl.replace(/\/+$/, '')}/models`, { signal: controller.signal, ...NO_REDIRECT })
     if (!response.ok) return { ok: false, models: [], error: `local health ${response.status}` }
     const json = (await response.json().catch(() => ({}))) as { data?: { id?: unknown }[] }
     const models = (json.data ?? []).map((row) => row.id).filter((id): id is string => typeof id === 'string')
     return { ok: true, models }
   } catch (error) {
+    if (isRedirectFailure(error)) return { ok: false, models: [], error: LOCAL_REDIRECT_ERROR, redirect: true }
     if (controller.signal.aborted) return { ok: false, models: [], error: 'local probe timed out' }
     return { ok: false, models: [], error: error instanceof Error ? error.message : 'local unreachable' }
   } finally {

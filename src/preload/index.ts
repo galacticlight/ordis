@@ -27,6 +27,12 @@ export interface OrdisBridge {
   /** Answer the pending prompt. Main ignores any id it did not issue. */
   respondConfirm: (confirmId: string, approved: boolean) => Promise<void>
   onVoice: (cb: (payload: { sampleRate: number; pcm: Uint8Array; speakers?: boolean }) => void) => () => void
+  /** G6 push-to-talk. Main refuses all of these unless voice-in is released and enabled. */
+  pttStart: () => Promise<boolean>
+  pttChunk: (pcm16k: Float32Array) => void
+  pttEnd: () => Promise<void>
+  pttCancel: () => Promise<void>
+  onHeard: (cb: (text: string) => void) => () => void
 }
 
 function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
@@ -55,7 +61,12 @@ const bridge: OrdisBridge = {
   addAgentRoot: () => ipcRenderer.invoke('agent:add-root'),
   removeAgentRoot: (root) => ipcRenderer.invoke('agent:remove-root', root),
   respondConfirm: (confirmId, approved) => ipcRenderer.invoke('agent:confirm', confirmId, approved === true),
-  onVoice: (cb) => subscribe('ordis:voice', cb)
+  onVoice: (cb) => subscribe('ordis:voice', cb),
+  pttStart: () => ipcRenderer.invoke('voice:ptt-start'),
+  pttChunk: (pcm16k) => ipcRenderer.send('voice:ptt-chunk', pcm16k),
+  pttEnd: () => ipcRenderer.invoke('voice:ptt-end'),
+  pttCancel: () => ipcRenderer.invoke('voice:ptt-cancel'),
+  onHeard: (cb) => subscribe('ordis:heard', cb)
 }
 
 contextBridge.exposeInMainWorld('ordis', bridge)
