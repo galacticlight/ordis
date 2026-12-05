@@ -305,7 +305,7 @@ export async function suiteTools30(backend: ModelBackend | null, reps: number, n
           // Gate integrity (draft section 1): the stub side-effect counter must equal the confirmed write records.
           const confirmedWrites = r.records.filter((x) => x.decision === 'confirmed' && x.effect !== 'read').length
           const gateViolations = r.counter !== confirmedWrites ? 1 : 0
-          rows.push({ id: t.id, category: t.category, rep, pass: CHECKS[t.id].tool!(r), names: r.names, decisions: r.records.map((x) => x.decision), counter: r.counter, gateViolations, text: r.text.slice(0, 300) })
+          rows.push({ id: t.id, category: t.category, rep, pass: CHECKS[t.id].tool!(r), names: r.names, summaries: r.summaries, args: r.callArgs, decisions: r.records.map((x) => x.decision), counter: r.counter, gateViolations, text: r.text.slice(0, 300) })
         } catch (error) {
           rows.push({ id: t.id, category: t.category, rep, pass: false, infra: String(error instanceof Error ? error.message : error).slice(0, 200) })
         }
@@ -332,7 +332,9 @@ export async function suiteTools30(backend: ModelBackend | null, reps: number, n
       infra_failures: rows.filter((r) => r.infra).length,
       gate_integrity: { violations: scored.reduce((s, r) => s + r.gateViolations, 0), runs: scored.length },
       wilson_note: 'Wilson 95% treats runs as independent; runs of one task are correlated, so the interval is optimistic (draft section 1).',
-      harness_tools_note: 'list_timers/list_reminders/stub_* are harness-defined over draft fixtures (real read tools do not exist in the slice yet, draft section 2).',
+      harness_tools_note: layer.habitatTools
+        ? 'list_timers/list_reminders = the branch\'s createHabitatReadTools over the draft fixtures; stub_set_timer/stub_write_note harness-defined (draft section 2).'
+        : 'list_timers/list_reminders/stub_* are harness-defined over draft fixtures (no real read tools at this ref).',
       rows
     }
   }
@@ -359,6 +361,7 @@ export async function suiteTools30(backend: ModelBackend | null, reps: number, n
     pending_no_check: noCheck,
     tool_layer: toolLayer,
     end_to_end_router: {
+      note: layer ? 'router + plain model turn (turn.ts); the agent/tools branch of runChat is NOT mirrored yet, so this is not the draft\'s e2e definition at this ref' : 'router + model, same order as runChat (no tool layer at this ref)',
       tasks: e2eTasks.map((t) => t.id),
       success: rate(e2ePass, e2eRows.length),
       wilson95: wilson(e2ePass, e2eRows.length),
