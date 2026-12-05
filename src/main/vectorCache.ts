@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { writeFileAtomic } from './atomicWrite'
 import { readOrQuarantine } from './quarantineCorrupt'
+import { ensurePrivateFileAndSidecars } from './privateFile'
 import type { Embedder } from '../shared/memory/retrieval'
 
 /**
@@ -42,7 +43,9 @@ export function parseVectorCache(raw: string): VectorCache {
 }
 
 export function loadVectorCache(file: string, now = Date.now()): VectorCache {
-  return readOrQuarantine(file, parseVectorCache, emptyVectorCache(), now)
+  const cache = readOrQuarantine(file, parseVectorCache, emptyVectorCache(), now)
+  ensurePrivateFileAndSidecars(file)
+  return cache
 }
 
 export function saveVectorCache(file: string, cache: VectorCache): void {

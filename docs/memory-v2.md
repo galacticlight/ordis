@@ -211,8 +211,10 @@ k=3). The shipped prompt uses k=5.
 - Old readers / downgrade: a v1 build (b2bd97b `parseMemoryJson`) reads a v2 file with every item intact and
   ignores the extras (tested). If it then saves, `schemaVersion` and `itemMeta` are dropped; the next v2
   start migrates again with estimated times and keeps the first copy. Real creation times are lost in that case.
-- Note: memory.json itself is still written 0644 (unchanged from main); history, proposals, backup and
-  vectors are 0600. Recommend 0600 for memory.json too (not changed here).
+- **Permissions (Dev CEO decision, PR #5):** memory.json is written 0600 (`PRIVATE_FILE_MODE`). An existing
+  0644 memory.json or `memory.v1.bak.json` is chmod'd to 0600 on load and on migration; the same tightening
+  applies to history.json, proposals.json, memory-vectors.json, and their `.corrupt-*` sidecars
+  (`src/main/privateFile.ts`).
 
 ### 9.2 Abstain floor — recorded negative result (removed from this PR)
 The floor shipped in `41977fa` and was **removed from the code** after held-out evaluation (Dev CEO

@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { writeFileAtomic } from './atomicWrite'
 import { quarantineCorruptFile } from './quarantineCorrupt'
+import { ensureFileMode, ensurePrivateFileAndSidecars, PRIVATE_FILE_MODE } from './privateFile'
 import {
   createMemory,
   MEMORY_SCHEMA_VERSION,
@@ -13,7 +14,8 @@ import type { OperatorMemory } from '../shared/types'
 
 /** Pre-migration copy file name, next to memory.json. Written once, never overwritten. */
 export const PRE_V2_BACKUP_NAME = 'memory.v1.bak.json'
-export const MEMORY_BACKUP_MODE = 0o600
+export const MEMORY_BACKUP_MODE = PRIVATE_FILE_MODE
+export const MEMORY_FILE_MODE = PRIVATE_FILE_MODE
 
 export type MemoryMigrationResult = 'missing' | 'quarantined' | 'already-current' | 'migrated' | 'backup-failed'
 
@@ -42,15 +44,20 @@ export function loadAndMigrateMemory(
     memory = parseMemoryJson(raw)
   } catch {
     quarantineCorruptFile(file, now)
+    ensurePrivateFileAndSidecars(file)
     return { memory: createMemory(), result: 'quarantined' }
   }
+  // Tighten a memory.json left at 0644 by an older build, and any existing pre-migration copy.
+  ensureFileMode(file, MEMORY_FILE_MODE)
+  ensureFileMode(backupFile, MEMORY_BACKUP_MODE)
   if (version >= MEMORY_SCHEMA_VERSION) return { memory, result: 'already-current' }
   const upgraded = upgradeMemoryV1(memory, now)
   try {
     if (!existsSync(backupFile)) writeFileAtomic(backupFile, raw, MEMORY_BACKUP_MODE)
+    else ensureFileMode(backupFile, MEMORY_BACKUP_MODE)
   } catch {
     return { memory: upgraded, result: 'backup-failed' }
   }
-  writeFileAtomic(file, serializeMemoryJson(upgraded))
+  writeFileAtomic(file, serializeMemoryJson(upgraded), MEMORY_FILE_MODE)
   return { memory: upgraded, result: 'migrated' }
 }

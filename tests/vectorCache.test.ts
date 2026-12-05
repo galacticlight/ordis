@@ -108,7 +108,7 @@ describe('store wiring (source guard)', () => {
   const main = readFileSync(join(__dirname, '../src/main/index.ts'), 'utf8')
   it('saveMemory refreshes vectors only when an embedder is registered; none is registered at runtime', () => {
     expect(store).toContain('let memoryEmbedder: { embedder: Embedder; sig: ModelSignature } | null = null')
-    expect(store).toMatch(/writeFileAtomic\(memoryFile\(\), serializeMemoryJson\(memory\)\)\s*\n\s*if \(memoryEmbedder\)/)
+    expect(store).toMatch(/writeFileAtomic\(memoryFile\(\), serializeMemoryJson\(memory\), PRIVATE_FILE_MODE\)\s*\n\s*if \(memoryEmbedder\)/)
     expect(main).not.toContain('setMemoryEmbedder')
   })
 })

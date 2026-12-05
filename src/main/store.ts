@@ -3,6 +3,7 @@ import { leftoverPlain, packSecret, scrubSecretDisk, unpackSecret, type SecretBo
 import { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { writeFileAtomic } from './atomicWrite'
+import { PRIVATE_FILE_MODE } from './privateFile'
 import { readOrQuarantine } from './quarantineCorrupt'
 import { clearHistoryFile, loadHistoryFile, saveHistoryFile } from './historyStore'
 import { loadProposalsFile, saveProposalsFile } from './proposalsStore'
@@ -158,7 +159,7 @@ export async function refreshMemoryVectors(memory: OperatorMemory): Promise<void
 }
 
 export function saveMemory(memory: OperatorMemory): void {
-  writeFileAtomic(memoryFile(), serializeMemoryJson(memory))
+  writeFileAtomic(memoryFile(), serializeMemoryJson(memory), PRIVATE_FILE_MODE)
   if (memoryEmbedder) {
     refreshMemoryVectors(memory).catch((error: unknown) => {
       console.error('Ordis memory vector refresh missed:', error instanceof Error ? error.message : String(error))
