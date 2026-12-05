@@ -1,0 +1,496 @@
+/**
+ * Ordis G8 eval harness. One command:  npm run eval -- [flags]
+ *
+ *   --backends offline,harbor,local   which backends to try (default: all three; unavailable ones are skipped with a reason)
+ *   --reps N                          repetitions per prompt for model suites (default 5)
+ *   --label TEXT                      roadmap item / experiment name stored in the result (default: git short SHA)
+ *   --suites a,b                      latency,habitat,model_tools,memory,quality (default: all)
+ *   --out DIR                         output dir (default eval-results/)
+ *   --machine TAG                     override machine tag: 'box' | 'M1 16 GB' | 'M5 Pro 64 GB' (auto-detected otherwise)
+ *   --recall-set FILE.jsonl           G9 recall set (default eval/recall/recall.jsonl, then recall.seed.jsonl, if present)
+ *   --baseline FILE.json              also print a before/after table against an earlier result
+ *   --compare BEFORE.json AFTER.json  only compare two earlier results, no run
+ *
+ * Env: ORDIS_API_KEY / ORDIS_API_BASE_URL / ORDIS_MODEL (Harbor, defaults match DEFAULT_SETTINGS),
+ *      ORDIS_LOCAL_BASE_URL / ORDIS_LOCAL_MODEL / ORDIS_LOCAL_API_KEY (local OpenAI-compatible adapter),
+ *      ORDIS_KOKORO_ROOT (dir holding onnx-community/Kokoro-82M-v1.0-ONNX, for first-audio timing).
+ * Compare works across git refs (same machine) or across machines (same ref); mixed comparisons are flagged.
+ * Secrets are never written to output.
+ */
+import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { DEFAULT_SETTINGS, OVERLAY_REASONING_EFFORT } from '@shared/types'
+import { createMemory } from '@shared/memory/operatorMemory'
+import { formatMemoryBlock } from '@shared/personality/engine'
+import { freshState, runTurn, ROUTING_ORDER, type ModelBackend, type TurnState } from './turn'
+import { containsAny, dist, passesRubric, rate, redactSecrets, type Dist, type Rate } from './score'
+import { gitInfo, machineInfo } from './machine'
+
+type Fixtures = any // eslint-disable-line @typescript-eslint/no-explicit-any
+
+const argv = process.argv.slice(2).filter((a) => a !== '--')
+function flag(name: string, fallback?: string): string | undefined {
+  const i = argv.indexOf(`--${name}`)
+  return i >= 0 && i + 1 < argv.length ? argv[i + 1] : fallback
+}
+
+const HERE = resolve(process.cwd(), 'scripts/eval')
+const fixtures: Fixtures = JSON.parse(readFileSync(join(HERE, 'fixtures.json'), 'utf8'))
+const NOW = Date.parse(fixtures.clock.now_iso)
+
+// ---------- backends ----------
+interface BackendSlot {
+  name: string
+  status: 'ran' | 'skipped'
+  reason?: string
+  backend: ModelBackend | null
+  host?: string
+  note?: string
+}
+
+async function probeModels(base: string, key: string): Promise<string[] | null> {
+  try {
+    const r = await fetch(`${base.replace(/\/+$/, '')}/models`, {
+      headers: { Authorization: `Bearer ${key}` },
+      signal: AbortSignal.timeout(3000)
+    })
+    if (!r.ok) return null
+    const j = (await r.json()) as { data?: { id: string }[] }
+    return (j.data ?? []).map((m) => m.id)
+  } catch {
+    return null
+  }
+}
+
+async function resolveBackends(wanted: string[]): Promise<BackendSlot[]> {
+  const out: BackendSlot[] = []
+  for (const name of wanted) {
+    if (name === 'offline') {
+      out.push({ name, status: 'ran', backend: null, note: 'no model: canned YAML precepts + local routes (index.ts offline path)' })
+    } else if (name === 'harbor') {
+      const apiKey = (process.env.ORDIS_API_KEY ?? '').trim()
+      const apiBaseUrl = process.env.ORDIS_API_BASE_URL || DEFAULT_SETTINGS.apiBaseUrl
+      const model = process.env.ORDIS_MODEL || DEFAULT_SETTINGS.model
+      if (!apiKey) {
+        out.push({ name, status: 'skipped', backend: null, reason: 'ORDIS_API_KEY not set in env (no Harbor key configured on this machine)' })
+        continue
+      }
+      out.push({
+        name,
+        status: 'ran',
+        host: new URL(apiBaseUrl).host,
+        backend: { name, apiBaseUrl, apiKey, model, temperature: DEFAULT_SETTINGS.temperature, reasoningEffort: OVERLAY_REASONING_EFFORT }
+      })
+    } else if (name === 'local') {
+      // Pluggable adapter: any OpenAI-compatible local server (llama.cpp llama-server, Ollama /v1, LM Studio, mlx_lm.server).
+      // Pending the Local Inference Engineer's in-app path; Ordis today needs a non-empty key (index.ts key check), so a dummy is sent.
+      const apiKey = process.env.ORDIS_LOCAL_API_KEY || 'local-no-key'
+      const candidates = process.env.ORDIS_LOCAL_BASE_URL
+        ? [process.env.ORDIS_LOCAL_BASE_URL]
+        : ['http://127.0.0.1:11434/v1', 'http://127.0.0.1:8080/v1']
+      let picked: { base: string; models: string[] } | null = null
+      for (const base of candidates) {
+        const models = await probeModels(base, apiKey)
+        if (models) {
+          picked = { base, models }
+          break
+        }
+      }
+      if (!picked) {
+        out.push({ name, status: 'skipped', backend: null, reason: `no OpenAI-compatible server answered /models at ${candidates.join(', ')}` })
+        continue
+      }
+      const model = process.env.ORDIS_LOCAL_MODEL || picked.models[0] || 'local'
+      out.push({
+        name,
+        status: 'ran',
+        host: new URL(picked.base).host,
+        note: 'adapter: OpenAI-compatible local server; pending in-app local path',
+        backend: { name, apiBaseUrl: picked.base, apiKey, model, temperature: DEFAULT_SETTINGS.temperature }
+      })
+    }
+  }
+  return out
+}
+
+// ---------- kokoro (first-audio) ----------
+type Synth = (text: string) => Promise<unknown>
+async function loadKokoro(): Promise<{ synth: Synth | null; reason?: string; loadMs?: number }> {
+  if (flag('kokoro') === 'off') return { synth: null, reason: '--kokoro off' }
+  const root = process.env.ORDIS_KOKORO_ROOT || join(process.cwd(), 'vendor/voice/kokoro')
+  if (!existsSync(join(root, 'onnx-community/Kokoro-82M-v1.0-ONNX/onnx/model_quantized.onnx'))) {
+    return { synth: null, reason: `Kokoro q8 weights not found under ${root} (run npm run vendor:voice or set ORDIS_KOKORO_ROOT)` }
+  }
+  const k = await import('../../src/main/kokoro')
+  k.setKokoroCache(root)
+  const t0 = performance.now()
+  const warm = await k.synthesizeKokoro('Operator.')
+  if (!warm) return { synth: null, reason: 'Kokoro failed to load or synthesize (see stderr)' }
+  return { synth: (t) => k.synthesizeKokoro(t), loadMs: performance.now() - t0 }
+}
+
+// ---------- suites ----------
+interface LatencySample { id: string; rep: number; handledBy: string; firstTokenMs?: number; firstSentenceMs?: number; totalMs: number; kokoroMs?: number; firstAudioMs?: number; error?: string }
+
+async function suiteLatency(slot: BackendSlot, reps: number, synth: Synth | null) {
+  const samples: LatencySample[] = []
+  for (let rep = 0; rep < reps; rep++) {
+    for (const p of fixtures.latency) {
+      const st = freshState()
+      const r = await runTurn(p.user, st, slot.backend, NOW)
+      const s: LatencySample = { id: p.id, rep, handledBy: r.handledBy, ...r.timing, error: r.error && redactSecrets(r.error) }
+      if (synth && r.firstSentence) {
+        const t = performance.now()
+        const audio = await synth(r.firstSentence)
+        if (audio) {
+          s.kokoroMs = performance.now() - t
+          if (s.firstSentenceMs !== undefined) s.firstAudioMs = s.firstSentenceMs + s.kokoroMs
+        }
+      }
+      samples.push(s)
+    }
+  }
+  const model = samples.filter((s) => s.handledBy === 'model')
+  const nums = (k: keyof LatencySample) => model.map((s) => s[k]).filter((v): v is number => typeof v === 'number')
+  return {
+    attempts: samples.length,
+    model_turns: model.length,
+    errors: samples.filter((s) => s.handledBy === 'model_error').length,
+    intercepted_locally: samples.filter((s) => !s.handledBy.startsWith('model')).length,
+    first_token_ms: dist(nums('firstTokenMs')),
+    first_sentence_ms: dist(nums('firstSentenceMs')),
+    total_ms: dist(nums('totalMs')),
+    kokoro_first_sentence_synth_ms: dist(nums('kokoroMs')),
+    first_audio_ready_est_ms: dist(nums('firstAudioMs')),
+    local_turn_ms: dist(samples.filter((s) => !s.handledBy.startsWith('model')).map((s) => s.totalMs)),
+    samples
+  }
+}
+
+function checkHabitat(c: Fixtures, st: TurnState, before: TurnState['tasks'], handledBy: string, reply: string): boolean {
+  const e = c.expect
+  const added = st.tasks.filter((t) => !before.some((b) => b.id === t.id))
+  const labelOk = (t: { prompt?: string }) =>
+    !e.label_contains || String(t.prompt ?? '').toLowerCase().includes(String(e.label_contains).toLowerCase())
+  const dueOk = (t: { dueAt: number }) =>
+    e.due_offset_s === undefined || Math.abs((t.dueAt - NOW) / 1000 - e.due_offset_s) <= (e.tolerance_s ?? 61)
+  switch (e.kind) {
+    case 'task_added':
+      return handledBy === 'habitat' && added.length === 1 && labelOk(added[0]) && dueOk(added[0])
+    case 'task_due':
+      return st.tasks.some((t) => labelOk(t) && dueOk(t))
+    case 'task_count':
+      return st.tasks.length === e.value
+    case 'reply_contains':
+      return handledBy === 'habitat' && containsAny(reply, e.any)
+    case 'voice_out':
+      return st.voiceOutEnabled === e.value
+    case 'memory_contains':
+      return containsAny(formatMemoryBlock(st.memory), e.any)
+    case 'handled':
+      return handledBy === 'habitat'
+    case 'not_handled':
+      return handledBy !== 'habitat' && handledBy !== 'canonical'
+    default:
+      return false
+  }
+}
+
+async function suiteHabitat() {
+  // Deterministic (fixed clock, regex router): runs once; backend-independent because habitat runs before any model call.
+  const results: { id: string; pass: boolean; handledBy: string }[] = []
+  for (const c of fixtures.habitat_tools) {
+    const st = freshState()
+    if (c.voice_out === false) st.voiceOutEnabled = false
+    for (const s of c.setup ?? []) await runTurn(s, st, null, NOW, { skipModel: true })
+    const before = [...st.tasks]
+    const r = await runTurn(c.user, st, null, NOW, { skipModel: true })
+    results.push({ id: c.id, pass: checkHabitat(c, st, before, r.handledBy, r.reply), handledBy: r.handledBy })
+  }
+  return { success: rate(results.filter((r) => r.pass).length, results.length), cases: results }
+}
+
+async function suiteModelTools(slot: BackendSlot, reps: number) {
+  // Backend capability probe, NOT the Ordis path: Ordis sends no `tools` field at b2bd97b (openaiCompatible.ts chatCompletionsBody).
+  const b = slot.backend!
+  const mt = fixtures.model_tools
+  const cases: { id: string; rep: number; pass: boolean; got: string | null; error?: string }[] = []
+  for (let rep = 0; rep < reps; rep++) {
+    for (const c of mt.cases) {
+      try {
+        const body: Record<string, unknown> = {
+          model: b.model,
+          messages: [{ role: 'system', content: 'You are a helpful assistant. Use a tool only when it is needed.' }, { role: 'user', content: c.user }],
+          tools: mt.tools,
+          temperature: 0,
+          seed: 42
+        }
+        if (b.reasoningEffort) body.reasoning_effort = b.reasoningEffort
+        const r = await fetch(`${b.apiBaseUrl.replace(/\/+$/, '')}/chat/completions`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${b.apiKey}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(120000)
+        })
+        if (!r.ok) throw new Error(`HTTP ${r.status}: ${(await r.text()).slice(0, 160)}`)
+        const j = (await r.json()) as { choices?: { message?: { tool_calls?: { function: { name: string; arguments: string } }[] } }[] }
+        const call = j.choices?.[0]?.message?.tool_calls?.[0]
+        const got = call?.function?.name ?? null
+        let pass = got === c.expect.tool
+        if (pass && call) {
+          let args: Record<string, unknown> = {}
+          try {
+            args = JSON.parse(call.function.arguments || '{}')
+          } catch {
+            pass = false
+          }
+          for (const [k, v] of Object.entries(c.expect.args ?? {})) if (Number(args[k]) !== v) pass = false
+          for (const [k, v] of Object.entries(c.expect.args_contains ?? {}))
+            if (!String(args[k] ?? '').toLowerCase().includes(String(v))) pass = false
+        }
+        cases.push({ id: c.id, rep, pass, got })
+      } catch (error) {
+        cases.push({ id: c.id, rep, pass: false, got: null, error: redactSecrets(error instanceof Error ? error.message : String(error)) })
+      }
+    }
+  }
+  return { success: rate(cases.filter((c) => c.pass).length, cases.length), errors: cases.filter((c) => c.error).length, cases }
+}
+
+// Memory recall adapter: reads the G9 recall JSONL (format: eval/recall/README.md on feat/memory-v2).
+// This harness ships no recall questions of its own. Only status=="final" items count toward the score;
+// seed/draft items are run and reported separately as a format smoke, never as a score.
+interface RecallItem {
+  id: string
+  status: 'seed' | 'draft' | 'final'
+  category: string
+  memories: { id: string; text: string }[]
+  history: { role: 'operator' | 'ordis'; content: string }[]
+  question: string
+  expected_memory_ids: string[]
+  answer_contains: string[]
+}
+
+function loadRecallSet(file: string): RecallItem[] {
+  return readFileSync(file, 'utf8')
+    .split('\n')
+    .filter((l) => l.trim())
+    .map((l, i) => {
+      const it = JSON.parse(l) as RecallItem
+      if (!it.id || !it.status || !it.question || !Array.isArray(it.memories) || !Array.isArray(it.history) || !Array.isArray(it.answer_contains)) {
+        throw new Error(`${file} line ${i + 1}: not in the G9 recall format`)
+      }
+      return it
+    })
+}
+
+function recallSetPath(): string | null {
+  const explicit = flag('recall-set')
+  if (explicit) return resolve(explicit)
+  for (const p of ['eval/recall/recall.jsonl', 'eval/recall/recall.seed.jsonl']) if (existsSync(resolve(p))) return resolve(p)
+  return null
+}
+
+async function suiteMemory(slot: BackendSlot, reps: number, items: RecallItem[]) {
+  // At b2bd97b Ordis has no retrieval: every saved memory is pasted into the system prompt (formatMemoryBlock),
+  // so item.memories become notes. When the memory-v2 path lands, swap this mapping for its retrieve() call.
+  const rows: { id: string; status: string; rep: number; pass: boolean; handledBy: string }[] = []
+  for (let rep = 0; rep < reps; rep++) {
+    for (const it of items) {
+      const st: TurnState = {
+        ...freshState(),
+        memory: createMemory({ notes: it.memories.map((m) => m.text), likes: [], dislikes: [], facts: {} }),
+        history: it.history.map((h, i) => ({ id: `h${i}`, role: h.role, content: h.content, createdAt: NOW }))
+      }
+      const r = await runTurn(it.question, st, slot.backend, NOW)
+      const hasAll = it.answer_contains.every((a) => containsAny(r.reply, [a]))
+      // ASSUMPTION: for category "forgotten" a pass means the reply does NOT contain the forgotten answer.
+      const pass = r.handledBy !== 'model_error' && (it.category === 'forgotten' ? !it.answer_contains.some((a) => containsAny(r.reply, [a])) : hasAll)
+      rows.push({ id: it.id, status: it.status, rep, pass, handledBy: r.handledBy })
+    }
+  }
+  const final = rows.filter((r) => r.status === 'final')
+  const smoke = rows.filter((r) => r.status !== 'final')
+  return {
+    recall: rate(final.filter((r) => r.pass).length, final.length),
+    format_smoke_not_a_score: rate(smoke.filter((r) => r.pass).length, smoke.length),
+    recall_errors: rows.filter((r) => r.handledBy === 'model_error').length,
+    rows
+  }
+}
+
+async function suiteQuality(slot: BackendSlot, reps: number) {
+  const rows: { id: string; rep: number; pass: boolean; handledBy: string }[] = []
+  for (let rep = 0; rep < reps; rep++) {
+    for (const q of fixtures.quality) {
+      const st = freshState()
+      const r = await runTurn(q.user, st, slot.backend, NOW)
+      rows.push({ id: q.id, rep, pass: r.handledBy !== 'model_error' && passesRubric(r.reply, q.must_any), handledBy: r.handledBy })
+    }
+  }
+  return { pass: rate(rows.filter((r) => r.pass).length, rows.length), errors: rows.filter((r) => r.handledBy === 'model_error').length, rows }
+}
+
+// ---------- report ----------
+const fmtD = (d?: Dist) => (d && d.n > 0 ? `${Math.round(d.median!)} / ${Math.round(d.p90!)} (N=${d.n})` : 'not recorded')
+const fmtR = (r?: Rate) => (r && r.n > 0 ? `${(100 * r.rate!).toFixed(0)}% (${r.pass}/${r.n})` : 'not recorded')
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function markdown(res: any): string {
+  const m = res.meta
+  const lines = [
+    `# Ordis eval: ${m.label}`,
+    '',
+    `- Machine tag: **${m.machine.tag}** (${m.machine.tag_source}; label: ${m.machine.label}) (${m.machine.os} ${m.machine.release} ${m.machine.arch}, ${m.machine.cpu} x${m.machine.cores}, ${m.machine.memGB} GB, GPU: ${m.machine.gpu}, ${m.machine.display}, node ${m.machine.node})`,
+    `- Git: HEAD ${m.git.sha}${m.git.dirty ? ' (dirty)' : ''} on ${m.git.branch}; app code (src/, personality/) at ${m.git.app_code_sha}; fixtures v${m.fixtures_version}`,
+    `- Command: \`${m.command}\``,
+    `- Started: ${m.started_at} (${m.started_at_pt}); reps=${m.reps}; routing mirrored: ${m.routing_order}`,
+    `- Latency cells: median / p90 ms (N = model turns). Rates: pass/N. "not recorded" = not measured, not zero.`,
+    '',
+    '| Machine | Backend | Model | First token ms | First sentence ms | First audio ready est. ms | Tool success: habitat router | Tool success: model probe | Memory recall (final items) | Recall format smoke (seed/draft, not a score) | Answer quality | Errors |',
+    '|---|---|---|---|---|---|---|---|---|---|---|---|'
+  ]
+  for (const b of res.backends) {
+    if (b.status !== 'ran') {
+      lines.push(`| ${m.machine.tag} | ${b.name} | - | skipped: ${b.reason} | | | | | | | | |`)
+      continue
+    }
+    const s = b.suites
+    const errs = (s.latency?.errors ?? 0) + (s.model_tools?.errors ?? 0) + (s.memory?.recall_errors ?? 0) + (s.quality?.errors ?? 0)
+    lines.push(
+      `| ${m.machine.tag} | ${b.name} | ${b.model ?? 'none'} | ${fmtD(s.latency?.first_token_ms)} | ${fmtD(s.latency?.first_sentence_ms)} | ${fmtD(s.latency?.first_audio_ready_est_ms)} | ${fmtR(res.habitat?.success)} | ${b.backend_model ? fmtR(s.model_tools?.success) : 'n/a (no model)'} | ${fmtR(s.memory?.recall)} | ${fmtR(s.memory?.format_smoke_not_a_score)} | ${fmtR(s.quality?.pass)} | ${errs} |`
+    )
+  }
+  lines.push('', `Recall set: ${res.recall_set.path ? `${res.recall_set.path} (${res.recall_set.items} items, ${res.recall_set.final} final)` : res.recall_set.note}.`, '', `Kokoro: ${res.kokoro.status}${res.kokoro.load_ms ? ` (load+warm ${Math.round(res.kokoro.load_ms)} ms)` : ''}. End-of-speech to first audio: ${res.not_measurable.end_of_speech_to_first_audio}`)
+  return lines.join('\n') + '\n'
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function compare(before: any, after: any): string {
+  const rows = ['| Backend | Metric | Before | After | Delta |', '|---|---|---|---|---|']
+  const get = (res: any, name: string) => res.backends.find((b: any) => b.name === name && b.status === 'ran') // eslint-disable-line @typescript-eslint/no-explicit-any
+  const names = new Set([...before.backends, ...after.backends].map((b: { name: string }) => b.name))
+  for (const n of names) {
+    const a = get(before, n)
+    const z = get(after, n)
+    const metrics: [string, (x: any) => number | null | undefined, string][] = [ // eslint-disable-line @typescript-eslint/no-explicit-any
+      ['first token median ms', (x) => x?.suites.latency?.first_token_ms.median, 'ms'],
+      ['first token p90 ms', (x) => x?.suites.latency?.first_token_ms.p90, 'ms'],
+      ['first audio est median ms', (x) => x?.suites.latency?.first_audio_ready_est_ms.median, 'ms'],
+      ['model tool success', (x) => x?.suites.model_tools?.success.rate, '%'],
+      ['memory recall (final items)', (x) => x?.suites.memory?.recall.rate, '%'],
+      ['answer quality', (x) => x?.suites.quality?.pass.rate, '%']
+    ]
+    for (const [label, f, unit] of metrics) {
+      const va = f(a)
+      const vz = f(z)
+      const show = (v: number | null | undefined) => (v === null || v === undefined ? 'not recorded' : unit === '%' ? `${(100 * v).toFixed(0)}%` : `${Math.round(v)}`)
+      const delta = typeof va === 'number' && typeof vz === 'number' ? (unit === '%' ? `${(100 * (vz - va)).toFixed(0)} pts` : `${Math.round(vz - va)} ms`) : '-'
+      rows.push(`| ${n} | ${label} | ${show(va)} | ${show(vz)} | ${delta} |`)
+    }
+  }
+  rows.push(`| all | habitat tool success | ${fmtR(before.habitat?.success)} | ${fmtR(after.habitat?.success)} | - |`)
+  const tag = (r: any) => r.meta.machine.tag ?? r.meta.machine.label // eslint-disable-line @typescript-eslint/no-explicit-any
+  const appRef = (r: any) => r.meta.git.app_code_sha ?? r.meta.git.sha // eslint-disable-line @typescript-eslint/no-explicit-any
+  const sameRef = appRef(before) === appRef(after) && !before.meta.git.dirty && !after.meta.git.dirty
+  const sameMachine = tag(before) === tag(after)
+  const mode = sameMachine && !sameRef ? 'ref comparison (same machine)'
+    : sameRef && !sameMachine ? 'machine comparison (same git ref)'
+    : sameRef && sameMachine ? 'repeat run (same ref, same machine): deltas show run-to-run noise'
+    : 'MIXED: git ref AND machine both differ; deltas confound code and hardware'
+  const hdr = `Mode: **${mode}**\n\nBefore: ${before.meta.label} @ app ${appRef(before).slice(0, 7)}${before.meta.git.dirty ? ' (dirty)' : ''} on ${tag(before)}; After: ${after.meta.label} @ app ${appRef(after).slice(0, 7)}${after.meta.git.dirty ? ' (dirty)' : ''} on ${tag(after)}`
+  const fx = before.meta.fixtures_version !== after.meta.fixtures_version ? `\n\n**Warning: fixtures v${before.meta.fixtures_version} vs v${after.meta.fixtures_version}; rates are not comparable.**` : ''
+  return `${hdr}${fx}\n\n${rows.join('\n')}\n`
+}
+
+// ---------- main ----------
+async function main() {
+  const cmp = argv.indexOf('--compare')
+  if (cmp >= 0) {
+    const [a, b] = [argv[cmp + 1], argv[cmp + 2]].map((p) => JSON.parse(readFileSync(p, 'utf8')))
+    process.stdout.write(compare(a, b))
+    return
+  }
+  const reps = Number(flag('reps', '5'))
+  const suites = (flag('suites', 'latency,habitat,model_tools,memory,quality') as string).split(',')
+  const wanted = (flag('backends', 'offline,harbor,local') as string).split(',')
+  const git = gitInfo()
+  const machine = machineInfo(flag('machine'))
+  const started = new Date()
+  const label = flag('label', git.short) as string
+  const meta = {
+    label,
+    command: `npm run eval -- ${argv.join(' ')}`.trim(),
+    git,
+    machine,
+    reps,
+    seed_note: 'Ordis sends no seed (chatCompletionsBody); model-tool probe sends seed 42, temperature 0. Fixed prompts in scripts/eval/fixtures.json.',
+    fixtures_version: fixtures.version,
+    routing_order: ROUTING_ORDER,
+    started_at: started.toISOString(),
+    started_at_pt: started.toLocaleString('en-US', { timeZone: 'America/Los_Angeles', hour12: false }) + ' PT'
+  }
+  console.error(`[eval] ${label} @ ${git.short} on ${machine.label}, reps=${reps}`)
+  const recallPath = suites.includes('memory') ? recallSetPath() : null
+  const recallItems = recallPath ? loadRecallSet(recallPath) : []
+  const slots = await resolveBackends(wanted)
+  const kokoro = suites.includes('latency') ? await loadKokoro() : { synth: null, reason: 'latency suite not selected' }
+  const habitat = suites.includes('habitat') ? await suiteHabitat() : undefined
+  const backends = []
+  for (const slot of slots) {
+    if (slot.status !== 'ran') {
+      console.error(`[eval] ${slot.name}: skipped (${slot.reason})`)
+      backends.push({ name: slot.name, status: slot.status, reason: slot.reason })
+      continue
+    }
+    console.error(`[eval] ${slot.name}: running`)
+    const out: Record<string, unknown> = {}
+    const t0 = performance.now()
+    if (suites.includes('latency')) out.latency = await suiteLatency(slot, reps, kokoro.synth)
+    if (suites.includes('model_tools') && slot.backend) out.model_tools = await suiteModelTools(slot, reps)
+    if (suites.includes('memory') && recallItems.length) out.memory = await suiteMemory(slot, reps, recallItems)
+    if (suites.includes('quality')) out.quality = await suiteQuality(slot, reps)
+    backends.push({
+      name: slot.name,
+      status: 'ran',
+      model: slot.backend?.model ?? null,
+      backend_model: Boolean(slot.backend),
+      host: slot.host ?? null,
+      temperature: slot.backend?.temperature ?? null,
+      reasoning_effort: slot.backend?.reasoningEffort ?? null,
+      note: slot.note ?? null,
+      wall_s: Math.round((performance.now() - t0) / 100) / 10,
+      suites: out
+    })
+  }
+  const res = {
+    meta,
+    kokoro: { status: kokoro.synth ? 'loaded (src/main/kokoro.ts synthesizeKokoro, q8 CPU)' : `not used: ${kokoro.reason}`, load_ms: (kokoro as { loadMs?: number }).loadMs ?? null },
+    not_measurable: {
+      end_of_speech_to_first_audio: 'not measurable at this ref: voice-in is forced off and there is no STT/VAD in src (store.ts voiceInEnabled=false). Proxy reported instead: first audio ready est. = first sentence ms + Kokoro synth ms of that sentence (excludes STT, OS player start).'
+    },
+    recall_set: recallPath
+      ? { path: recallPath, items: recallItems.length, final: recallItems.filter((i) => i.status === 'final').length }
+      : { path: null, note: 'no G9 recall set found (pass --recall-set); memory recall not recorded' },
+    habitat,
+    backends
+  }
+  const outDir = resolve(flag('out', 'eval-results') as string)
+  mkdirSync(outDir, { recursive: true })
+  const stamp = started.toISOString().replace(/[:.]/g, '-')
+  const base = join(outDir, `${stamp}-${git.short}-${label.replace(/[^A-Za-z0-9_.-]+/g, '_')}`)
+  const json = JSON.stringify(res, null, 2)
+  if (/xai-[A-Za-z0-9]{10}|sk-[A-Za-z0-9]{10}/.test(json)) throw new Error('refusing to write: output looks like it contains a key')
+  writeFileSync(`${base}.json`, json)
+  let md = markdown(res)
+  const baseline = flag('baseline')
+  if (baseline) md += `\n## Before/after\n\n${compare(JSON.parse(readFileSync(baseline, 'utf8')), res)}`
+  writeFileSync(`${base}.md`, md)
+  process.stdout.write(md)
+  console.error(`[eval] wrote ${base}.json and .md`)
+}
+
+main().catch((error) => {
+  console.error(redactSecrets(error instanceof Error ? error.stack ?? error.message : String(error)))
+  process.exit(1)
+})

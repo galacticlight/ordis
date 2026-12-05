@@ -21,7 +21,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "lint": "eslint . --ext .ts",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "eval": "vite-node --config vitest.config.ts scripts/eval/run.ts --"
   },
   "dependencies": {
     "@huggingface/transformers": "^3.5.1",

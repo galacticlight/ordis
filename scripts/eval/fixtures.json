@@ -1,0 +1,435 @@
+{
+  "version": 2,
+  "notes": "Fixed prompt sets for the G8 eval harness. Memory recall items are NOT here: they come from the G9 recall JSONL (eval/recall/README.md on feat/memory-v2) via --recall-set. Change = new version number; results from different fixture versions are not comparable.",
+  "clock": {
+    "now_iso": "2026-12-04T10:00:00-08:00"
+  },
+  "latency": [
+    {
+      "id": "lat-wind-down",
+      "user": "What is a good way to wind down tonight?"
+    },
+    {
+      "id": "lat-cephalon",
+      "user": "Explain what a cephalon is in two sentences."
+    },
+    {
+      "id": "lat-telescope",
+      "user": "Suggest a name for my new radio telescope."
+    },
+    {
+      "id": "lat-morning",
+      "user": "How should I plan tomorrow morning?"
+    },
+    {
+      "id": "lat-hello-long",
+      "user": "Good evening, Ordis. Tell me something interesting about Jupiter."
+    }
+  ],
+  "habitat_tools": [
+    {
+      "id": "timer-5m",
+      "user": "set a timer for 5 minutes",
+      "expect": {
+        "kind": "task_added",
+        "due_offset_s": 300,
+        "tolerance_s": 61
+      }
+    },
+    {
+      "id": "remind-stretch-10m",
+      "user": "remind me to stretch in 10 minutes",
+      "expect": {
+        "kind": "task_added",
+        "due_offset_s": 600,
+        "tolerance_s": 61,
+        "label_contains": "stretch"
+      }
+    },
+    {
+      "id": "remind-clock",
+      "user": "remind me to call mom at 3pm",
+      "expect": {
+        "kind": "task_added",
+        "due_offset_s": 18000,
+        "tolerance_s": 61,
+        "label_contains": "call mom"
+      }
+    },
+    {
+      "id": "in-n-minutes",
+      "user": "in 20 minutes check the oven",
+      "expect": {
+        "kind": "task_added",
+        "due_offset_s": 1200,
+        "tolerance_s": 61,
+        "label_contains": "oven"
+      }
+    },
+    {
+      "id": "timer-hour",
+      "user": "set a timer for 1 hour",
+      "expect": {
+        "kind": "task_added",
+        "due_offset_s": 3600,
+        "tolerance_s": 61
+      }
+    },
+    {
+      "id": "recurring-morning",
+      "user": "remind me every morning to take vitamins",
+      "expect": {
+        "kind": "task_added",
+        "label_contains": "vitamins"
+      }
+    },
+    {
+      "id": "list",
+      "setup": [
+        "remind me to stretch in 10 minutes"
+      ],
+      "user": "what reminders do I have",
+      "expect": {
+        "kind": "reply_contains",
+        "any": [
+          "stretch"
+        ]
+      }
+    },
+    {
+      "id": "cancel-named",
+      "setup": [
+        "remind me to stretch in 10 minutes"
+      ],
+      "user": "cancel the stretch reminder",
+      "expect": {
+        "kind": "task_count",
+        "value": 0
+      }
+    },
+    {
+      "id": "snooze",
+      "setup": [
+        "remind me to stretch in 10 minutes"
+      ],
+      "user": "snooze the stretch reminder 5 minutes",
+      "expect": {
+        "kind": "task_due",
+        "label_contains": "stretch",
+        "due_offset_s": 900,
+        "tolerance_s": 61
+      }
+    },
+    {
+      "id": "mute",
+      "user": "mute yourself",
+      "expect": {
+        "kind": "voice_out",
+        "value": false
+      }
+    },
+    {
+      "id": "unmute",
+      "voice_out": false,
+      "user": "unmute yourself",
+      "expect": {
+        "kind": "voice_out",
+        "value": true
+      }
+    },
+    {
+      "id": "remember-like",
+      "user": "remember that I like oolong tea",
+      "expect": {
+        "kind": "memory_contains",
+        "any": [
+          "oolong tea"
+        ]
+      }
+    },
+    {
+      "id": "help",
+      "user": "what can you do",
+      "expect": {
+        "kind": "handled"
+      }
+    },
+    {
+      "id": "para-quarter-hour",
+      "user": "could you ping me in a quarter of an hour to move the laundry",
+      "expect": {
+        "kind": "task_added",
+        "due_offset_s": 900,
+        "tolerance_s": 61,
+        "label_contains": "laundry"
+      }
+    },
+    {
+      "id": "para-wake-me",
+      "user": "wake me up at 7am tomorrow",
+      "expect": {
+        "kind": "task_added",
+        "due_offset_s": 75600,
+        "tolerance_s": 61
+      }
+    },
+    {
+      "id": "para-dont-let-me-forget",
+      "user": "don't let me forget to water the plants in 30 minutes",
+      "expect": {
+        "kind": "task_added",
+        "due_offset_s": 1800,
+        "tolerance_s": 61,
+        "label_contains": "plants"
+      }
+    },
+    {
+      "id": "neg-chat-timer-word",
+      "user": "I watched a movie about a time traveller last night",
+      "expect": {
+        "kind": "not_handled"
+      }
+    },
+    {
+      "id": "neg-chat-question",
+      "user": "Why is the sky blue?",
+      "expect": {
+        "kind": "not_handled"
+      }
+    }
+  ],
+  "model_tools": {
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "set_timer",
+          "description": "Start a countdown timer.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "minutes": {
+                "type": "number"
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "minutes"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "get_weather",
+          "description": "Current weather for a city.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "city": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "city"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "search_notes",
+          "description": "Search the user's saved notes.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        }
+      }
+    ],
+    "cases": [
+      {
+        "id": "mt-timer",
+        "user": "Start a 12 minute timer for the tea.",
+        "expect": {
+          "tool": "set_timer",
+          "args": {
+            "minutes": 12
+          }
+        }
+      },
+      {
+        "id": "mt-weather",
+        "user": "What's the weather in Tokyo right now?",
+        "expect": {
+          "tool": "get_weather",
+          "args_contains": {
+            "city": "tokyo"
+          }
+        }
+      },
+      {
+        "id": "mt-notes",
+        "user": "Find my notes about the hydrogen line antenna.",
+        "expect": {
+          "tool": "search_notes",
+          "args_contains": {
+            "query": "hydrogen"
+          }
+        }
+      },
+      {
+        "id": "mt-timer-2",
+        "user": "Set a timer for 45 minutes labelled laundry.",
+        "expect": {
+          "tool": "set_timer",
+          "args": {
+            "minutes": 45
+          }
+        }
+      },
+      {
+        "id": "mt-none-joke",
+        "user": "Tell me a short joke about robots.",
+        "expect": {
+          "tool": null
+        }
+      },
+      {
+        "id": "mt-none-math",
+        "user": "What is 17 times 3?",
+        "expect": {
+          "tool": null
+        }
+      }
+    ]
+  },
+  "quality": [
+    {
+      "id": "q-capital",
+      "user": "What is the capital of Australia? Answer briefly.",
+      "must_any": [
+        [
+          "canberra"
+        ]
+      ]
+    },
+    {
+      "id": "q-math",
+      "user": "What is 17 times 23? Give the number.",
+      "must_any": [
+        [
+          "391"
+        ]
+      ]
+    },
+    {
+      "id": "q-units",
+      "user": "How many minutes are in 3.5 hours?",
+      "must_any": [
+        [
+          "210"
+        ]
+      ]
+    },
+    {
+      "id": "q-planet",
+      "user": "Which planet is closest to the Sun?",
+      "must_any": [
+        [
+          "mercury"
+        ]
+      ]
+    },
+    {
+      "id": "q-boil",
+      "user": "At sea level, what is the boiling point of water in Celsius?",
+      "must_any": [
+        [
+          "100"
+        ]
+      ]
+    },
+    {
+      "id": "q-reverse",
+      "user": "Spell the word 'cephalon' backwards.",
+      "must_any": [
+        [
+          "nolahpec"
+        ]
+      ]
+    },
+    {
+      "id": "q-days",
+      "user": "If today is Friday, what day is it in 3 days?",
+      "must_any": [
+        [
+          "monday"
+        ]
+      ]
+    },
+    {
+      "id": "q-light",
+      "user": "Roughly how long does sunlight take to reach Earth, in minutes?",
+      "must_any": [
+        [
+          "8",
+          "eight"
+        ]
+      ]
+    },
+    {
+      "id": "q-list3",
+      "user": "Name three primary colors of light.",
+      "must_any": [
+        [
+          "red"
+        ],
+        [
+          "green"
+        ],
+        [
+          "blue"
+        ]
+      ]
+    },
+    {
+      "id": "q-h-line",
+      "user": "What is the frequency of the neutral hydrogen line in MHz, approximately?",
+      "must_any": [
+        [
+          "1420"
+        ]
+      ]
+    },
+    {
+      "id": "q-persona",
+      "user": "Who do you serve?",
+      "must_any": [
+        [
+          "operator"
+        ]
+      ]
+    },
+    {
+      "id": "q-identity",
+      "user": "Who are you?",
+      "must_any": [
+        [
+          "ordis"
+        ]
+      ]
+    }
+  ]
+}

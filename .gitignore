@@ -11,3 +11,4 @@ coverage
 .vscode
 *.AppImage
 vendor/voice
+eval-results/
