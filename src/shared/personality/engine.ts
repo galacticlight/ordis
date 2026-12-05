@@ -12,6 +12,7 @@ import { greeting, idleChatter, statusLine } from './idle'
 import { buildSystemPrompt, REQUIRED_PRECEPT_FRAGMENTS, SIGNATURE_LINE } from './precepts'
 import { getPack } from './pack'
 import { guardOutgoing, isClean } from './traps'
+import { bm25Rank, itemsFromMemory } from '../memory/retrieval'
 
 export { SIGNATURE_LINE, REQUIRED_PRECEPT_FRAGMENTS, buildSystemPrompt }
 export { greeting, idleChatter, statusLine }
@@ -23,7 +24,34 @@ export interface EngineConfig {
   random?: () => number
 }
 
-export function formatMemoryBlock(memory: OperatorMemory): string {
+/** Above this many memory items, the prompt carries only the top-k retrieved items. */
+export const MEMORY_INJECT_K = 5
+
+/**
+ * Memory block for the system prompt. With at most MEMORY_INJECT_K items (or no query) every item is
+ * pasted, exactly as before. With more, only the top-k BM25 matches for `query` are injected.
+ * BM25 is pure in-process code; the embedder stays off here (see docs/memory-v2.md).
+ */
+export function formatMemoryBlock(memory: OperatorMemory, query?: string): string {
+  const items = itemsFromMemory(memory)
+  if (query === undefined || items.length <= MEMORY_INJECT_K) return formatAllMemory(memory)
+  const top = bm25Rank(query, items, MEMORY_INJECT_K)
+  const lines: string[] = [
+    `Preferred address: ${memory.addressAs}`,
+    `Operator true name (rarely use): ${memory.operatorName}`
+  ]
+  if (top.length > 0) {
+    lines.push(
+      `Relevant memory (top ${top.length} of ${items.length} by keyword match):\n- ${top.map((t) => t.item.text).join('\n- ')}`
+    )
+  } else {
+    lines.push(`Relevant memory: none matched this turn (${items.length} items on file).`)
+  }
+  return lines.join('\n')
+}
+
+/** Pre-v2 behaviour: paste every memory item. */
+export function formatAllMemory(memory: OperatorMemory): string {
   const lines: string[] = [
     `Preferred address: ${memory.addressAs}`,
     `Operator true name (rarely use): ${memory.operatorName}`
@@ -49,7 +77,7 @@ export function composeMessages(
   history: readonly ChatMessage[],
   latest: string
 ): { role: 'system' | 'user' | 'assistant'; content: string }[] {
-  const system = buildSystemPrompt(formatMemoryBlock(memory))
+  const system = buildSystemPrompt(formatMemoryBlock(memory, latest))
   const messages: { role: 'system' | 'user' | 'assistant'; content: string }[] = [
     { role: 'system', content: system }
   ]
