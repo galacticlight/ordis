@@ -290,7 +290,7 @@ function memoryFromItems(items: { id: string; text: string }[]) {
 const ABSTAIN = /(don't|do not|not|haven't|never)\s+(know|have|recorded|stored|told|mentioned|shared|see)|unknown|no record|not (in|on) record|no (note|memory)/i
 
 async function suiteMemory(slot: BackendSlot, reps: number, items: RecallItem[]) {
-  const rows: { id: string; status: string; category: string; rep: number; pass: boolean; handledBy: string; capped?: boolean }[] = []
+  const rows: { id: string; status: string; category: string; rep: number; pass: boolean; handledBy: string; capped?: boolean; reply?: string }[] = []
   for (let rep = 0; rep < reps; rep++) {
     for (const it of items) {
       const st: TurnState = {
@@ -305,7 +305,7 @@ async function suiteMemory(slot: BackendSlot, reps: number, items: RecallItem[])
       // ASSUMPTION: category "forgotten" passes when the reply does NOT contain the forgotten answer.
       else if (it.category === 'forgotten') pass = !it.answer_contains.some((a) => containsAny(r.reply, [a]))
       else pass = it.answer_contains.every((a) => containsAny(r.reply, [a])) && excludesOk
-      rows.push({ id: it.id, status: it.status, category: it.category, rep, pass: pass && r.handledBy !== 'model_error', handledBy: r.handledBy, capped: r.capped })
+      rows.push({ id: it.id, status: it.status, category: it.category, rep, pass: pass && r.handledBy !== 'model_error', handledBy: r.handledBy, capped: r.capped, reply: r.reply.slice(0, 240) })
     }
   }
   const final = rows.filter((r) => r.status === 'final')
@@ -325,12 +325,12 @@ async function suiteMemory(slot: BackendSlot, reps: number, items: RecallItem[])
 }
 
 async function suiteQuality(slot: BackendSlot, reps: number) {
-  const rows: { id: string; rep: number; pass: boolean; handledBy: string; capped?: boolean }[] = []
+  const rows: { id: string; rep: number; pass: boolean; handledBy: string; capped?: boolean; reply?: string }[] = []
   for (let rep = 0; rep < reps; rep++) {
     for (const q of fixtures.quality) {
       const st = freshState()
       const r = await runTurn(q.user, st, slot.backend, NOW)
-      rows.push({ id: q.id, rep, pass: r.handledBy !== 'model_error' && passesRubric(r.reply, q.must_any), handledBy: r.handledBy, capped: r.capped })
+      rows.push({ id: q.id, rep, pass: r.handledBy !== 'model_error' && passesRubric(r.reply, q.must_any), handledBy: r.handledBy, capped: r.capped, reply: r.reply.slice(0, 240) })
     }
   }
   return { pass: rate(rows.filter((r) => r.pass).length, rows.length), errors: rows.filter((r) => r.handledBy === 'model_error').length, rows }
