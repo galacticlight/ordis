@@ -1,4 +1,4 @@
-import { LlmError, streamChatEvents, type ChatEvent, type ReasoningEffort, type StreamChatOptions } from '../llm/openaiCompatible'
+import { streamChatEvents, type ChatEvent, type ReasoningEffort, type StreamChatOptions } from '../llm/openaiCompatible'
 import type { WireMessage } from '../llm/toolCalls'
 import type { ToolExecutor, ToolRunRecord } from './executor'
 import { createToolExecutor } from './executor'
@@ -75,12 +75,4 @@ export async function runAgentTurn(options: AgentTurnOptions): Promise<AgentLoop
       options.onRecord?.(record)
     }
   })
-}
-
-/**
- * True when the provider rejected the request itself (HTTP 400/422), typically because it does not accept
- * `tools`. The caller may then fall back to the plain text path for that turn, but only if no text was shown.
- */
-export function isToolsRejected(error: unknown): boolean {
-  return error instanceof LlmError && (error.status === 400 || error.status === 422)
 }
