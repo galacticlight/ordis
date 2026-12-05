@@ -1,6 +1,6 @@
-import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeImage, powerMonitor, session, Tray, screen, shell, type NativeImage, type Session } from 'electron'
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, powerMonitor, session, Tray, screen, shell, type NativeImage, type Session } from 'electron'
 import { randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, realpathSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { AppSettings, ChatMessage, PublicSettings } from '../shared/types'
@@ -14,6 +14,8 @@ import { HARBOR_UNLINKED, streamWithFallback, type ProviderTier } from '../share
 import { normalizeLocalSettings, probeLocal, resolveLocalBaseUrl } from '../shared/llm/localEndpoint'
 import { createConfirmBroker } from '../shared/agent/confirmBroker'
 import { CONFIRM_TIMEOUT_MS } from '../shared/agent/confirmUi'
+import { createFileTools } from './fileTools'
+import { MAX_ROOTS, rejectRoot } from './fileSandbox'
 import { resolveAgentProvider } from '../shared/agent/provider'
 import { buildToolRegistry, selectChatMode } from '../shared/agent/toolset'
 import { runAgentTurn } from '../shared/agent/turn'
@@ -418,7 +420,9 @@ async function runChat(text: string): Promise<void> {
             registry: buildToolRegistry({
               snapshot: () => habitatClock.snapshot(),
               now: () => Date.now(),
-              provider: target.provider
+              provider: target.provider,
+              // Registered only if the provider is loopback AND roots exist (buildToolRegistry + createFileTools).
+              fileTools: createFileTools({ roots: settings.agentFileRoots })
             }),
             confirm: ({ toolName, summary }) => confirmBroker.request(toolName, summary, CONFIRM_TIMEOUT_MS),
             signal: abort.signal,
@@ -560,6 +564,38 @@ function registerIpc(): void {
     // Only the overlay window may answer, and only a pending id that main issued (see confirmBroker).
     if (!overlay || overlay.isDestroyed() || event.sender !== overlay.webContents) return false
     return confirmBroker.resolve(confirmId as string, approved === true)
+  })
+  // G3 roots: chosen only through this main-process dialog, only from the Settings window; the model and the
+  // renderer never supply a path. `settings:save` deliberately ignores agentFileRoots.
+  ipcMain.handle('agent:add-root', async (event): Promise<PublicSettings> => {
+    if (!settingsWin || settingsWin.isDestroyed() || event.sender !== settingsWin.webContents) return toPublicSettings(settings)
+    const picked = await dialog.showOpenDialog(settingsWin, {
+      title: 'Share a folder with Ordis (read-only, local model only)',
+      properties: ['openDirectory']
+    })
+    const choice = picked.canceled ? undefined : picked.filePaths[0]
+    if (!choice) return toPublicSettings(settings)
+    try {
+      const real = realpathSync(choice)
+      if (!statSync(real).isDirectory()) return toPublicSettings(settings)
+      const reason = rejectRoot(real, [app.getPath('userData')])
+      if (reason || settings.agentFileRoots.includes(real) || settings.agentFileRoots.length >= MAX_ROOTS) {
+        return toPublicSettings(settings)
+      }
+      settings = { ...settings, agentFileRoots: [...settings.agentFileRoots, real] }
+      persist()
+    } catch {
+      // unreadable choice: keep the list as is
+    }
+    return toPublicSettings(settings)
+  })
+  ipcMain.handle('agent:remove-root', (event, root: unknown): PublicSettings => {
+    if (!settingsWin || settingsWin.isDestroyed() || event.sender !== settingsWin.webContents) return toPublicSettings(settings)
+    if (typeof root === 'string' && settings.agentFileRoots.includes(root)) {
+      settings = { ...settings, agentFileRoots: settings.agentFileRoots.filter((r) => r !== root) }
+      persist()
+    }
+    return toPublicSettings(settings)
   })
   ipcMain.handle('chat:send', async (_e, text: string) => {
     await runChat(String(text ?? ''))

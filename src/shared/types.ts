@@ -35,6 +35,8 @@ export interface OverlaySettings {
   voiceInEnabled: boolean
   /** P1 (G2): let the model call read-only tools (list timers/reminders). Default off. */
   agentToolsEnabled: boolean
+  /** P2 (G3): folders the file tools may read. Default none = no file tools. Set only via the main-process folder dialog. */
+  agentFileRoots: string[]
 }
 
 export interface AppSettings extends LlmSettings, OverlaySettings {}
@@ -74,7 +76,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   chatterFrequency: 0,
   voiceOutEnabled: true,
   voiceInEnabled: false,
-  agentToolsEnabled: false
+  agentToolsEnabled: false,
+  agentFileRoots: []
 }
 
 export const DEFAULT_MEMORY: OperatorMemory = {
@@ -109,4 +112,5 @@ export interface PublicSettings {
   voiceInEnabled: boolean
   hasApiKey: boolean
   agentToolsEnabled: boolean
+  agentFileRoots: string[]
 }

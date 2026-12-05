@@ -20,6 +20,10 @@ export interface OrdisBridge {
   onSettings: (cb: (settings: PublicSettings) => void) => () => void
   /** G2 confirm prompt: a pending request, or null to clear it. */
   onConfirm: (cb: (prompt: ConfirmPrompt | null) => void) => () => void
+  /** Opens the folder dialog in main (Settings window only) and returns the updated settings. */
+  addAgentRoot: () => Promise<PublicSettings>
+  /** Removes an already-shared folder (exact match only). */
+  removeAgentRoot: (root: string) => Promise<PublicSettings>
   /** Answer the pending prompt. Main ignores any id it did not issue. */
   respondConfirm: (confirmId: string, approved: boolean) => Promise<void>
   onVoice: (cb: (payload: { sampleRate: number; pcm: Uint8Array; speakers?: boolean }) => void) => () => void
@@ -48,6 +52,8 @@ const bridge: OrdisBridge = {
   onCaptions: (cb) => subscribe('ordis:captions', cb),
   onSettings: (cb) => subscribe('ordis:settings', cb),
   onConfirm: (cb) => subscribe('ordis:confirm', cb),
+  addAgentRoot: () => ipcRenderer.invoke('agent:add-root'),
+  removeAgentRoot: (root) => ipcRenderer.invoke('agent:remove-root', root),
   respondConfirm: (confirmId, approved) => ipcRenderer.invoke('agent:confirm', confirmId, approved === true),
   onVoice: (cb) => subscribe('ordis:voice', cb)
 }

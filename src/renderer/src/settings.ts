@@ -14,11 +14,37 @@ const clickThroughIdle = document.getElementById('clickThroughIdle') as HTMLInpu
 const captionsEnabled = document.getElementById('captionsEnabled') as HTMLInputElement
 const agentToolsEnabled = document.getElementById('agentToolsEnabled') as HTMLInputElement
 const voiceOutEnabled = document.getElementById('voiceOutEnabled') as HTMLInputElement
+const rootsList = document.getElementById('roots') as HTMLDivElement
+const addRootBtn = document.getElementById('addRoot') as HTMLButtonElement
 const keyStatus = document.getElementById('key-status') as HTMLParagraphElement
 const note = document.getElementById('note') as HTMLParagraphElement
 const saveBtn = document.getElementById('save') as HTMLButtonElement
 const testBtn = document.getElementById('test') as HTMLButtonElement
 const clearKeyBtn = document.getElementById('clearKey') as HTMLButtonElement
+
+function renderRoots(settings: PublicSettings): void {
+  rootsList.replaceChildren()
+  for (const root of settings.agentFileRoots) {
+    const row = document.createElement('div')
+    row.className = 'row'
+    const label = document.createElement('p')
+    label.className = 'hint'
+    label.textContent = root // textContent: a folder name is never parsed as HTML
+    const remove = document.createElement('button')
+    remove.type = 'button'
+    remove.className = 'ghost'
+    remove.textContent = 'Remove'
+    remove.addEventListener('click', async () => {
+      renderRoots(await window.ordis.removeAgentRoot(root))
+    })
+    row.append(label, remove)
+    rootsList.append(row)
+  }
+}
+
+addRootBtn.addEventListener('click', async () => {
+  renderRoots(await window.ordis.addAgentRoot())
+})
 
 function describeKey(settings: PublicSettings): string {
   return harborLinkCue(settings.hasApiKey)
@@ -65,6 +91,7 @@ async function load(): Promise<void> {
   captionsEnabled.checked = s.captionsEnabled
   voiceOutEnabled.checked = s.voiceOutEnabled
   agentToolsEnabled.checked = s.agentToolsEnabled
+  renderRoots(s)
   apiKey.value = ''
   keyStatus.textContent = describeKey(s)
   syncClearControl(s)

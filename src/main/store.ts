@@ -11,6 +11,7 @@ import {
   type PublicSettings
 } from '../shared/types'
 import { localSettingsFromEnv, normalizeLocalSettings } from '../shared/llm/localEndpoint'
+import { normalizeRoots } from './fileSandbox'
 import { createMemory, parseMemoryJson, serializeMemoryJson } from '../shared/memory/operatorMemory'
 import { normalizeTasks, type HabitatTask } from '../shared/habitat/tasks'
 
@@ -87,6 +88,7 @@ export function loadSettings(): AppSettings {
     // keep defaults
   }
   base.voiceInEnabled = false
+  base.agentFileRoots = normalizeRoots(base.agentFileRoots)
   return base
 }
 
@@ -120,7 +122,8 @@ export function toPublicSettings(settings: AppSettings): PublicSettings {
     voiceOutEnabled: settings.voiceOutEnabled,
     voiceInEnabled: settings.voiceInEnabled,
     hasApiKey: settings.apiKey.trim().length > 0,
-    agentToolsEnabled: settings.agentToolsEnabled === true
+    agentToolsEnabled: settings.agentToolsEnabled === true,
+    agentFileRoots: [...settings.agentFileRoots]
   }
 }
 

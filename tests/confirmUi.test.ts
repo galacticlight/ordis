@@ -77,8 +77,9 @@ describe('IPC surface (static checks; no Electron integration test exists)', () 
     expect(preload).toContain("subscribe('ordis:confirm', cb)")
     expect(preload).toContain("ipcRenderer.invoke('agent:confirm', confirmId, approved === true)")
     const channels = [...preload.matchAll(/ipcRenderer\.invoke\('([^']+)'/g)].map((m) => m[1])
-    expect(channels.filter((c) => c.startsWith('agent:'))).toEqual(['agent:confirm'])
-    expect(channels.some((c) => /tool|execute|run/i.test(c))).toBe(false)
+    // P1 added agent:confirm; P2 added the two folder-root channels. Nothing else under agent:.
+    expect(channels.filter((c) => c.startsWith('agent:')).sort()).toEqual(['agent:add-root', 'agent:confirm', 'agent:remove-root'])
+    expect(channels.filter((c) => c.startsWith('agent:')).some((c) => /tool|execute|run|read|file|path/i.test(c))).toBe(false)
   })
 
   it('main answers agent:confirm only for the overlay window and only through the broker', () => {
@@ -86,7 +87,7 @@ describe('IPC surface (static checks; no Electron integration test exists)', () 
     expect(main).toContain("ipcMain.handle('agent:confirm'")
     expect(main).toContain('event.sender !== overlay.webContents')
     expect(main).toContain('confirmBroker.resolve(')
-    expect((main.match(/ipcMain\.handle\('agent:/g) ?? []).length).toBe(1)
+    expect((main.match(/ipcMain\.handle\('agent:confirm'/g) ?? []).length).toBe(1)
   })
 
   it('runAgentTurn is only reachable behind selectChatMode(settings) === agent', () => {
