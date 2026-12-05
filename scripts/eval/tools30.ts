@@ -263,7 +263,8 @@ async function runToolTask(layer: Any, task: DraftTask, backend: ModelBackend, n
     tools: reg.openAiTools(),
     messages: composeMessages(fixtureMemory(), [], task.prompt),
     maxIterations: 4,
-    maxCallsPerTurn: 4
+    maxCallsPerTurn: 4,
+    signal: AbortSignal.timeout(180_000)
   })
   const callArgs: Record<string, unknown>[] = []
   for (const m of res.messages) for (const c of m.tool_calls ?? []) { try { callArgs.push(JSON.parse(c.function.arguments)) } catch { /* malformed */ } }
@@ -330,7 +331,7 @@ export async function suiteTools30(backend: ModelBackend | null, reps: number, n
     for (const t of e2eTasks) {
       const st = { ...freshState(), memory: fixtureMemory(), tasks: fixtureTasks(t.fixture, now) }
       const r = await runTurn(t.prompt, st, backend, now)
-      e2eRows.push({ id: t.id, rep, handledBy: r.handledBy, pass: r.handledBy !== 'model_error' && CHECKS[t.id].e2e!(r.reply, st.tasks, now), reply: r.reply.slice(0, 300) })
+      e2eRows.push({ id: t.id, rep, handledBy: r.handledBy, capped: r.capped, pass: r.handledBy !== 'model_error' && CHECKS[t.id].e2e!(r.reply, st.tasks, now), reply: r.reply.slice(0, 300) })
     }
   }
   const e2ePass = e2eRows.filter((r) => r.pass).length
