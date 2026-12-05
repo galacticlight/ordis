@@ -88,7 +88,7 @@ export function loadSettings(): AppSettings {
     // keep defaults
   }
   base.voiceInEnabled = false
-  base.agentFileRoots = normalizeRoots(base.agentFileRoots)
+  base.agentFileRoots = normalizeRoots(base.agentFileRoots, [app.getPath('userData')])
   return base
 }
 

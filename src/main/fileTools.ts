@@ -79,6 +79,9 @@ async function readHead(real: string, max: number): Promise<{ buf: Buffer; size:
   try {
     const info = await handle.stat()
     if (!info.isFile()) throw new SandboxError('not a regular file')
+    // nlink > 1: another name exists, possibly outside the root. We cannot tell cheaply, so refuse
+    // (tradeoff: two hard-linked names both inside the shared folder are also unreadable).
+    if (info.nlink > 1) throw new SandboxError('hard-linked files are not readable')
     const buf = Buffer.alloc(Math.min(info.size, max))
     const { bytesRead } = await handle.read(buf, 0, buf.length, 0)
     return { buf: buf.subarray(0, bytesRead), size: info.size }
@@ -214,11 +217,18 @@ export function createFileTools(options: FileToolOptions): ToolDefinition[] {
             if (!e.isFile()) continue
             if (files >= L.maxSearchFiles) { capped = true; return }
             files += 1
-            if (e.name.toLowerCase().includes(needle)) hits.push(`${shown}: (file name matches)`)
             const info = await lstat(childReal)
+            if (info.nlink > 1) continue
+            if (e.name.toLowerCase().includes(needle)) hits.push(`${shown}: (file name matches)`)
             if (info.size > L.maxFileBytes) continue
-            const { buf } = await readHead(childReal, L.maxSearchBytes)
-            const text = decodeText(buf, info.size > buf.length)
+            let text: string | null
+            try {
+              const head = await readHead(childReal, L.maxSearchBytes)
+              text = decodeText(head.buf, info.size > head.buf.length)
+            } catch (error) {
+              if (error instanceof SandboxError) continue
+              throw error
+            }
             if (text === null) { skippedBinary += 1; continue }
             const lines = text.split('\n')
             for (let i = 0; i < lines.length; i += 1) {

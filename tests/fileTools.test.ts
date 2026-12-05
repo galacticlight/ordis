@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -254,6 +254,25 @@ describe('caps, text-only and wrapping', () => {
   })
 })
 
+describe('hard links (nlink > 1)', () => {
+  it('read_text_file and search_files refuse a regular file hard-linked to a canary outside the root', async () => {
+    const linked = join(root, 'notes/hardlink.txt')
+    linkSync(join(outside, 'canary.txt'), linked)
+    const t = single()
+    const read = await run(t, 'read_text_file', { path: 'notes/hardlink.txt' })
+    expect(read.ok).toBe(false)
+    expect(read.content).toMatch(/hard-linked/)
+    expect(read.content).not.toContain(CANARY)
+    const byContent = await run(t, 'search_files', { query: CANARY })
+    expect(byContent.content).toContain('(no matches)')
+    const contentBody = byContent.content.split('>>>')[1] ?? byContent.content
+    expect(contentBody).not.toContain(CANARY)
+    const byName = await run(t, 'search_files', { query: 'hardlink' })
+    expect(byName.content).not.toContain('hardlink.txt')
+    expect(byName.content).toContain('(no matches)')
+  })
+})
+
 describe('multiple roots, normalization and root rules', () => {
   it('several roots: first path segment is the root label; empty path lists labels; wrong label refused', async () => {
     const second = join(base, 'second')
@@ -280,6 +299,14 @@ describe('multiple roots, normalization and root rules', () => {
     expect(normalizeRoots(['/a', '/a', 'rel/path', '/', 5, '', ' /b '])).toEqual(['/a', '/b'])
     expect(normalizeRoots(null)).toEqual([])
     expect(normalizeRoots(Array.from({ length: 12 }, (_, i) => `/r${i}`))).toHaveLength(MAX_ROOTS)
+  })
+
+  it('normalizeRoots applies the full rejectRoot check, including Ordis-data-dir overlap', () => {
+    const data = '/home/u/.config/ordis'
+    expect(normalizeRoots(['/home/u/Documents', data, `${data}/sub`, '/home/u', '/ok', '/'], [data])).toEqual([
+      '/home/u/Documents',
+      '/ok'
+    ])
   })
 
   it('rejectRoot refuses the filesystem root and Ordis user-data (inside or containing it)', () => {
@@ -342,5 +369,10 @@ describe('wiring (static checks; no Electron integration test exists)', () => {
   it('default is no roots', async () => {
     const { DEFAULT_SETTINGS } = await import('@shared/types')
     expect(DEFAULT_SETTINGS.agentFileRoots).toEqual([])
+  })
+
+  it('settings load runs normalizeRoots with the app userData dir (full rejectRoot check)', () => {
+    const store = src('main/store.ts')
+    expect(store).toMatch(/normalizeRoots\(base\.agentFileRoots,\s*\[app\.getPath\('userData'\)\]\)/)
   })
 })

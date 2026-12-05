@@ -8,7 +8,8 @@
  *
  * KNOWN LIMITS (not solved): (1) check-then-open race: a local process that swaps a symlink between `realpath` and the
  * read can redirect it; we open the already-resolved path to narrow, not close, the window. (2) the secret-name filter
- * is a heuristic list, not a guarantee. (3) hard links inside a root to outside files are not detected.
+ * is a heuristic list, not a guarantee. (3) hard links: read_text_file and search_files refuse regular files with nlink > 1
+ * (see fileTools.ts); two names both inside the root are also refused, because the other name cannot be placed cheaply.
  */
 import { realpathSync, statSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
@@ -38,15 +39,15 @@ export function isHiddenName(name: string): boolean {
   return name.startsWith('.') || SECRET_NAME.test(name)
 }
 
-/** Keeps absolute, de-duplicated, non-root strings; at most MAX_ROOTS. Used when loading persisted settings. */
-export function normalizeRoots(raw: unknown): string[] {
+/** Keeps absolute, de-duplicated strings that pass `rejectRoot`; at most MAX_ROOTS. Used when loading persisted settings. */
+export function normalizeRoots(raw: unknown, forbiddenInside: readonly string[] = []): string[] {
   if (!Array.isArray(raw)) return []
   const out: string[] = []
   for (const item of raw) {
     if (typeof item !== 'string') continue
     const value = item.trim()
-    if (!value || !isAbsolute(value) || value === resolve(value, sep) || out.includes(value)) continue
-    if (isHomeDir(value)) continue // persisted home roots (pre-decision 4) must not survive a reload
+    if (!value || !isAbsolute(value) || out.includes(value)) continue
+    if (rejectRoot(value, forbiddenInside)) continue
     out.push(value)
     if (out.length >= MAX_ROOTS) break
   }

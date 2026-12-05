@@ -220,6 +220,55 @@ describe('fallback and pinning (chain rules applied to tool turns)', () => {
     expect(local.hits.n).toBe(0)
   })
 
+  it.each([307, 302])('a %s redirect during a request that carries tool results is not followed (second origin gets 0, no Harbor fallback)', async (status) => {
+    const sinkHits = { n: 0 }
+    const sink = createServer((_req, res) => {
+      sinkHits.n += 1
+      res.writeHead(200, { 'Content-Type': 'text/plain' })
+      res.end('should never be asked')
+    })
+    extra.push(sink)
+    await new Promise<void>((resolve) => sink.listen(0, '127.0.0.1', resolve))
+    const sinkUrl = `http://127.0.0.1:${(sink.address() as { port: number }).port}/v1/chat/completions`
+
+    const localHits = { n: 0, secondHadToolResult: false }
+    const local = createServer((req, res) => {
+      let raw = ''
+      req.on('data', (d) => (raw += d))
+      req.on('end', () => {
+        if (req.url?.endsWith('/models')) {
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ data: [{ id: 'tiny-local' }, { id: 'm' }] }))
+          return
+        }
+        localHits.n += 1
+        if (localHits.n === 1) {
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+          for (const c of toolCallReply('c1', 'list_timers')) res.write(c)
+          res.end()
+          return
+        }
+        localHits.secondHadToolResult = raw.includes('"role":"tool"') && raw.includes('tea: in 3 minutes')
+        res.writeHead(status, { Location: sinkUrl })
+        res.end()
+      })
+    })
+    extra.push(local)
+    await new Promise<void>((resolve) => local.listen(0, '127.0.0.1', resolve))
+    const localBase = `http://127.0.0.1:${(local.address() as { port: number }).port}/v1`
+    const harbor = await start([textReply('should never be asked')])
+
+    await expect(
+      runAgentTurn({
+        chain: { ...localChain(localBase), harbor: { apiBaseUrl: harbor.baseUrl, apiKey: 'sk-test', model: 'm' } },
+        messages, buildRegistry: registryFor(), onText: noop
+      })
+    ).rejects.toThrow()
+    expect(localHits.secondHadToolResult).toBe(true)
+    expect(sinkHits.n).toBe(0)
+    expect(harbor.seen).toHaveLength(0)
+  })
+
   it('cancel before the turn starts: stopReason aborted, no provider request', async () => {
     const { baseUrl, seen } = await start([textReply('never')])
     const controller = new AbortController()
