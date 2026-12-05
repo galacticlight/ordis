@@ -50,9 +50,16 @@ function nanClip(): Float32Array {
   return out
 }
 
-function peakAboveOne(): Float32Array {
+/** QA-measured healthy-ish overshoot that the old 1.0 cap false-rejected. */
+function peakTwelve(): Float32Array {
   const out = healthyRaw()
-  out[10] = 1.25
+  out[10] = 1.2
+  return out
+}
+
+function peakAboveCap(): Float32Array {
+  const out = healthyRaw()
+  out[10] = 1.6
   return out
 }
 
@@ -104,20 +111,28 @@ describe('inspectKokoroOutput', () => {
     expect(result.nonFinite).toBe(2)
   })
 
-  it('rejects a clip whose peak is above 1.0 before clamping', () => {
-    const result = inspectKokoroOutput(peakAboveOne())
+  it('accepts a peak of 1.2, which the old 1.0 cap false-rejected', () => {
+    const result = inspectKokoroOutput(peakTwelve())
+    expect(result.ok).toBe(true)
+    expect(result.reason).toBeUndefined()
+    expect(result.peak).toBeCloseTo(1.2, 5)
+    expect(result.peak).toBeLessThanOrEqual(KOKORO_SANITY_PEAK_MAX)
+  })
+
+  it('rejects a clip whose peak is above 1.5 before clamping', () => {
+    const result = inspectKokoroOutput(peakAboveCap())
     expect(result.ok).toBe(false)
     expect(result.reason).toBe('peak')
     expect(result.peak).toBeGreaterThan(KOKORO_SANITY_PEAK_MAX)
   })
 
-  it('accepts a peak of exactly 1.0', () => {
+  it('accepts a peak of exactly 1.5', () => {
     const audio = healthyRaw()
-    audio[10] = 1.0
-    audio[11] = -1.0
+    audio[10] = 1.5
+    audio[11] = -1.5
     const result = inspectKokoroOutput(audio)
     expect(result.ok).toBe(true)
-    expect(result.peak).toBe(1)
+    expect(result.peak).toBe(1.5)
   })
 
   it('rejects RMS above the QA raw band', () => {
@@ -148,14 +163,21 @@ describe('preferredKokoroDtype', () => {
 
 type Loaded = { dtype: string; generates: string[] }
 
-function installEngine(audioFor: (dtype: string, text: string) => Float32Array | null): Loaded {
+function installEngine(
+  audioFor: (dtype: string, text: string) => Float32Array | null,
+  files: { q8?: boolean; fp32?: boolean } = { q8: true, fp32: true }
+): Loaded {
   const loaded: Loaded = { dtype: '', generates: [] }
   mkdirSync(join(dir, 'onnx-community', 'Kokoro-82M-v1.0-ONNX', 'onnx'), { recursive: true })
-  writeFileSync(join(dir, 'onnx-community', 'Kokoro-82M-v1.0-ONNX', 'onnx', 'model.onnx'), 'fp32')
-  writeFileSync(
-    join(dir, 'onnx-community', 'Kokoro-82M-v1.0-ONNX', 'onnx', 'model_quantized.onnx'),
-    'q8'
-  )
+  if (files.fp32 !== false) {
+    writeFileSync(join(dir, 'onnx-community', 'Kokoro-82M-v1.0-ONNX', 'onnx', 'model.onnx'), 'fp32')
+  }
+  if (files.q8 !== false) {
+    writeFileSync(
+      join(dir, 'onnx-community', 'Kokoro-82M-v1.0-ONNX', 'onnx', 'model_quantized.onnx'),
+      'q8'
+    )
+  }
   setKokoroEngineLoaderForTests(async (dtype) => {
     loaded.dtype = dtype
     return {
@@ -183,7 +205,8 @@ describe('synthesizeKokoro sanity gate', () => {
   })
 
   it('returns null for NaN output and logs the fallback once when called twice', async () => {
-    installEngine(() => nanClip())
+    // Self-test must pass so this covers the per-utterance gate, not startup load failure.
+    installEngine((_dtype, text) => (text === KOKORO_SELF_TEST_PHRASE ? healthyRaw() : nanClip()))
     setKokoroCache(dir, { appVersion: '1.0.0-test', arch: 'x64' })
     await expect(synthesizeKokoro('Operator.')).resolves.toBeNull()
     await expect(synthesizeKokoro('Operator, again.')).resolves.toBeNull()
@@ -195,9 +218,9 @@ describe('synthesizeKokoro sanity gate', () => {
     expect(gateLogs[0]).toMatch(/espeak-ng/)
   })
 
-  it('returns null when the peak is above 1.0 before clamping', async () => {
+  it('returns null when the peak is above 1.5 before clamping', async () => {
     // Self-test must pass (startup would otherwise also reject); only the utterance is bad.
-    installEngine((_dtype, text) => (text === KOKORO_SELF_TEST_PHRASE ? healthyRaw() : peakAboveOne()))
+    installEngine((_dtype, text) => (text === KOKORO_SELF_TEST_PHRASE ? healthyRaw() : peakAboveCap()))
     setKokoroCache(dir, { appVersion: '1.0.0-test', arch: 'x64' })
     await expect(synthesizeKokoro('Operator.')).resolves.toBeNull()
     expect(errorSpy.mock.calls.some((args) => String(args[0]).includes('(peak)'))).toBe(true)
@@ -288,5 +311,38 @@ describe('startup self-test and dtype selection', () => {
     await synthesizeKokoro('Operator.')
     expect(loaded.dtype).toBe('fp32')
     expect(loaded.generates).toEqual(['fp32:Operator.'])
+  })
+
+  it('falls back to espeak-ng when arm64 q8 fails the self-test and fp32 is not vendored', async () => {
+    const loaded = installEngine((dtype) => (dtype === 'q8' ? nanClip() : healthyRaw()), {
+      q8: true,
+      fp32: false
+    })
+    setKokoroCache(dir, { appVersion: '3.0.0', arch: 'arm64' })
+    await expect(synthesizeKokoro('Operator.')).resolves.toBeNull()
+    expect(loaded.generates).toEqual([`q8:${KOKORO_SELF_TEST_PHRASE}`])
+    expect(loaded.dtype).toBe('q8')
+    const cached = JSON.parse(readFileSync(kokoroSelfTestCachePath(dir), 'utf8')) as {
+      dtype: string
+      passed: boolean
+    }
+    expect(cached).toMatchObject({ dtype: 'q8', passed: false })
+    expect(
+      errorSpy.mock.calls.some((args) =>
+        String(args[0]).includes('vendored fp32 ONNX not found; falling back to espeak-ng')
+      )
+    ).toBe(true)
+    expect(errorSpy.mock.calls.every((args) => !String(args[0]).includes('allowRemote'))).toBe(true)
+
+    // Later launch in the same app version stays on espeak-ng and does not reload q8.
+    resetKokoroRuntimeForTests()
+    loaded.generates = []
+    loaded.dtype = ''
+    setKokoroCache(dir, { appVersion: '3.0.0', arch: 'arm64' })
+    await expect(synthesizeKokoro('Operator.')).resolves.toBeNull()
+    expect(loaded.generates).toEqual([])
+    expect(
+      errorSpy.mock.calls.some((args) => String(args[0]).includes('model is not loaded'))
+    ).toBe(true)
   })
 })
