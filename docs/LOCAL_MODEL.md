@@ -4,7 +4,7 @@ Ordis now tries a keyless local OpenAI-compatible server first, then Harbor (xAI
 Code: `src/shared/llm/chain.ts`, `src/shared/llm/localEndpoint.ts`, `src/shared/llm/localProfiles.ts`. Tests: `tests/localProvider.test.ts`, `tests/chainStream.test.ts`, `tests/redirectGuard.test.ts`.
 
 ## Privacy rules (enforced in code)
-- The local tier only talks to loopback hosts (`127.0.0.1`, `localhost`, `::1`). Any other URL is refused before a request is made (`isLoopbackUrl`).
+- The local tier only talks to loopback addresses (`127.0.0.1`, `::1` / `[::1]`). The hostname `localhost` is not accepted, because it can be remapped off loopback. Any other URL is refused before a request is made (`isLoopbackUrl`).
 - No Authorization header is sent to local servers.
 - Harbor is used only when a key is stored, exactly as before this change. An unlinked Ordis makes no off-machine LLM call.
 - First-token timing is written to the local console only. Nothing is reported anywhere.
@@ -31,6 +31,7 @@ Tool calls (G2) need `--jinja`. The llama.cpp server README section "Tool call s
 | `localProfile` | `ORDIS_LOCAL_PROFILE` | `m1-16gb` | RAM-tier model profile |
 | `localBaseUrl` | `ORDIS_LOCAL_BASE_URL` | `''` (backend default) | Must be loopback |
 | `localModel` | `ORDIS_LOCAL_MODEL` | `''` | Overrides the profile model |
+| *(turn cap)* | `ORDIS_MAX_TOKENS` | profile default | Overrides the profile `max_tokens` cap for every turn in this process |
 
 Model pick: `localModel` if set; else the profile model if the server lists it at `/models`; else the first model the server lists.
 Timeouts: `/models` probe 400 ms; local first token 15 s; then fall back. Both are assumptions to be tuned from M1 measurements.
@@ -42,6 +43,8 @@ Timeouts: `/models` probe 400 ms; local first token 15 s; then fall back. Both a
 | `m5pro-64gb` | none set (server default model) | Placeholder. No model is chosen until the M5 Pro arrives and is measured. |
 
 Qwen3.5 thinks by default (Qwen/Qwen3.5-4B model card). The profile turns thinking off so hidden reasoning does not delay the first spoken token: `chat_template_kwargs.enable_thinking=false` for llama.cpp (server README:1471) and `reasoning_effort: "none"` for Ollama (openai-compatibility.mdx:253). MLX-LM support for the template kwarg is **unverified**.
+
+Both profiles cap generation with OpenAI-compat `max_tokens`: **512** for plain chat turns (`maxTokensChat`) and **2048** for tool turns (`maxTokensTool`). Spoken companion replies are short, and 512 also bounds how long Kokoro TTS will speak; a local reply was observed running past 4,000 tokens with no cap. Tool-call JSON and arguments need more room, so tool turns (any injected `stream` other than `streamChatCompletion`) use 2048. We send `max_tokens`, not `max_completion_tokens`, because the servers we target document `max_tokens`: llama.cpp `llama-server` (tools/server/README.md samples around lines 997, 1141, 1206, and the Anthropic Messages section, line 1857, "Maximum tokens to generate (default: 4096)"), Ollama's OpenAI compatibility list (docs/api/openai-compatibility.mdx:243, example at line 166), and MLX-LM `mlx_lm.server` (`mlx_lm/SERVER.md:77`). `max_completion_tokens` does not appear in those saved refs. The same field is sent to Harbor (xAI); whether grok-4.6 honors it is **unverified**. Either cap can be overridden per turn (`ChainOptions.maxTokens` / `ChainStreamRequest.maxTokens`) or for the process with `ORDIS_MAX_TOKENS`. The 64 GB profile uses the same numbers until it is tuned on that hardware. These values are a starting point, not a measurement.
 
 ## 16 GB M1 RAM budget (`node scripts/localRamBudget.mjs`)
 | Reserve | GB | Source |

@@ -309,9 +309,10 @@ describe('local endpoint config', () => {
   })
 
   it('loopback check', () => {
-    for (const ok of ['http://127.0.0.1:8080/v1', 'http://localhost:11434/v1', 'http://[::1]:8080/v1']) {
+    for (const ok of ['http://127.0.0.1:8080/v1', 'http://[::1]:8080/v1']) {
       expect(isLoopbackUrl(ok)).toBe(true)
     }
+    expect(isLoopbackUrl('http://localhost:11434/v1')).toBe(false)
     for (const bad of [
       'https://api.x.ai/v1',
       'http://192.168.1.2:8080/v1',
@@ -376,6 +377,9 @@ describe('local model profiles (G13)', () => {
       mlx: 'mlx-community/Qwen3.5-4B-MLX-4bit',
       ollama: 'qwen3.5:4b'
     })
+    expect(LOCAL_PROFILES['m1-16gb'].maxTokensChat).toBe(512)
+    expect(LOCAL_PROFILES['m1-16gb'].maxTokensTool).toBe(2048)
+    expect(LOCAL_PROFILES['m5pro-64gb'].maxTokensChat).toBe(512)
     expect(LOCAL_PROFILES['m5pro-64gb'].tuned).toBe(false)
     expect(Object.values(LOCAL_PROFILES['m5pro-64gb'].models).every((m) => m === '')).toBe(true)
   })
@@ -408,7 +412,7 @@ describe('local model profiles (G13)', () => {
 describe('isLoopback and provider descriptor (agent/tools seam)', () => {
   it('isLoopback reuses the localEndpoint loopback check', () => {
     expect(isLoopback('http://127.0.0.1:9931/v1')).toBe(true)
-    expect(isLoopback('http://localhost:11434/v1')).toBe(true)
+    expect(isLoopback('http://localhost:11434/v1')).toBe(false)
     expect(isLoopback('http://[::1]:8080/v1')).toBe(true)
     expect(isLoopback('https://api.x.ai/v1')).toBe(false)
     expect(isLoopback('http://192.168.1.2:8080/v1')).toBe(false)

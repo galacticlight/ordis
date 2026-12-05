@@ -4,12 +4,14 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   describeProvider,
+  resolveMaxTokens,
   streamWithFallback,
   type ChainStreamRequest,
   type ChainOptions,
   type ChainEvent
 } from '@shared/llm/chain'
 import { chatHeaders, streamChatCompletion } from '@shared/llm/openaiCompatible'
+import { DEFAULT_MAX_TOKENS_CHAT, DEFAULT_MAX_TOKENS_TOOL, LOCAL_PROFILES } from '@shared/llm/localProfiles'
 
 // Bodies captured from streamWithFallback on 8f28e31 (no `stream` option) against a 127.0.0.1 mock.
 const FIXTURE = JSON.parse(
@@ -307,5 +309,46 @@ describe('injected stream function', () => {
         })
       ])
     )
+  })
+})
+
+describe('max_tokens caps', () => {
+  it('profile defaults are 512 chat and 2048 tool on both profiles', () => {
+    expect(LOCAL_PROFILES['m1-16gb'].maxTokensChat).toBe(DEFAULT_MAX_TOKENS_CHAT)
+    expect(LOCAL_PROFILES['m1-16gb'].maxTokensTool).toBe(DEFAULT_MAX_TOKENS_TOOL)
+    expect(LOCAL_PROFILES['m5pro-64gb'].maxTokensChat).toBe(512)
+    expect(LOCAL_PROFILES['m5pro-64gb'].maxTokensTool).toBe(2048)
+    const chatOpts: ChainOptions = { ...localPlain, local: { ...localPlain.local, baseUrl: 'http://127.0.0.1:1/v1' } }
+    expect(resolveMaxTokens(chatOpts)).toBe(512)
+    expect(resolveMaxTokens({ ...chatOpts, stream: streamChatCompletion })).toBe(512)
+  })
+
+  it('local chat POST sends max_tokens 512', async () => {
+    const server = await serve(openAi(['ok']))
+    await drain({ ...localPlain, local: { ...localPlain.local, baseUrl: server.base } })
+    expect(JSON.parse(server.bodies[0]).max_tokens).toBe(512)
+  })
+
+  it('Harbor chat POST sends max_tokens 512', async () => {
+    const server = await serve(openAi(['ok'], ['grok-4.6']))
+    await drain(harborPlain(server.base))
+    expect(JSON.parse(server.bodies[0]).max_tokens).toBe(512)
+  })
+
+  it('an injected tools stream gets the 2048 tool cap (caller can override on the request)', async () => {
+    const seen: number[] = []
+    const server = await serve(openAi(['ok']))
+    async function* toolsStream(request: ChainStreamRequest): AsyncGenerator<{ type: 'text'; text: string }> {
+      seen.push(request.maxTokens ?? -1)
+      yield { type: 'text', text: 'ok' }
+    }
+    await drain({
+      ...localPlain,
+      local: { ...localPlain.local, baseUrl: server.base },
+      stream: toolsStream
+    })
+    expect(seen).toEqual([2048])
+    expect(resolveMaxTokens({ ...localPlain, stream: toolsStream })).toBe(2048)
+    expect(resolveMaxTokens({ ...localPlain, stream: toolsStream, maxTokens: 128 })).toBe(128)
   })
 })

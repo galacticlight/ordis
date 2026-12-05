@@ -30,7 +30,7 @@ export function isLocalBackend(value: unknown): value is LocalBackend {
   return value === 'llamacpp' || value === 'mlx' || value === 'ollama'
 }
 
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1'])
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', '[::1]', '::1'])
 
 /** True only for http(s) URLs whose host is loopback. Anything else is refused by the local tier. */
 export function isLoopbackUrl(url: string): boolean {

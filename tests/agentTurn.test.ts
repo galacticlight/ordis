@@ -104,7 +104,7 @@ describe('runAgentTurn through the G1 chain against a mock OpenAI-compatible ser
     await runAgentTurn({ chain: localChain(baseUrl), messages, buildRegistry: registryFor(), onText: noop })
     for (const request of seen) {
       expect(Object.keys(request.body).sort()).toEqual(
-        ['chat_template_kwargs', 'messages', 'model', 'stream', 'temperature', ...(request.body.tools ? ['tools'] : [])].sort()
+        ['chat_template_kwargs', 'max_tokens', 'messages', 'model', 'stream', 'temperature', ...(request.body.tools ? ['tools'] : [])].sort()
       )
     }
     expect(seen[0].body.tools).toBeDefined()

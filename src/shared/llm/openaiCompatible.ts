@@ -15,6 +15,8 @@ export interface StreamChatOptions {
   apiKey: string
   model: string
   temperature?: number
+  /** OpenAI-compat `max_tokens` (see docs/LOCAL_MODEL.md). */
+  maxTokens?: number
   reasoningEffort?: ReasoningEffort
   messages: (ChatTurn | WireMessage)[]
   /** G2: when non-empty, sent as `tools` (+ `tool_choice` when not `auto`). Absent = request body identical to before. */
@@ -64,6 +66,9 @@ export function chatCompletionsBody(options: StreamChatOptions): Record<string, 
   }
   if (options.reasoningEffort) {
     body.reasoning_effort = options.reasoningEffort
+  }
+  if (options.maxTokens !== undefined) {
+    body.max_tokens = options.maxTokens
   }
   if (options.tools && options.tools.length > 0) {
     body.tools = options.tools

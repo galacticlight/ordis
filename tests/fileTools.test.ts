@@ -61,7 +61,7 @@ describe('registration gate', () => {
     expect(tools.every((t) => t.effect === 'read')).toBe(true)
     const harbor = buildToolRegistry({ ...deps, provider: describeProvider('harbor', 'https://api.x.ai/v1'), fileTools: tools })
     expect(harbor.names()).toEqual(['list_timers', 'list_reminders'])
-    for (const p of [describeProvider('local', 'http://localhost:11434/v1'), describeProvider('offline')]) {
+    for (const p of [describeProvider('local', 'http://127.0.0.1:11434/v1'), describeProvider('offline')]) {
       expect(buildToolRegistry({ ...deps, provider: p, fileTools: tools }).names()).toEqual(['list_timers', 'list_reminders', 'list_dir', 'search_files', 'read_text_file'])
     }
   })

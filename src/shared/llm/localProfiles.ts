@@ -19,6 +19,25 @@ export interface LocalProfile {
   models: Record<LocalBackend, string>
   /** Ask the server to skip thinking so the first visible token is not delayed by hidden reasoning. */
   disableThinking: boolean
+  /** Generation cap for spoken/plain chat turns (OpenAI-compat `max_tokens`). */
+  maxTokensChat: number
+  /** Generation cap for tool-call turns, which need more room for JSON arguments. */
+  maxTokensTool: number
+}
+
+/** Spoken companion replies are short; this also bounds TTS time. */
+export const DEFAULT_MAX_TOKENS_CHAT = 512
+/** Tool-call JSON and arguments need more room than a spoken line. */
+export const DEFAULT_MAX_TOKENS_TOOL = 2048
+
+export function parseTokenCap(value: unknown): number | undefined {
+  const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value.trim()) : NaN
+  if (!Number.isFinite(n) || n < 1) return undefined
+  return Math.floor(n)
+}
+
+export function profileMaxTokens(profile: LocalProfile, kind: 'chat' | 'tool'): number {
+  return kind === 'tool' ? profile.maxTokensTool : profile.maxTokensChat
 }
 
 export const LOCAL_PROFILES: Record<LocalProfileId, LocalProfile> = {
@@ -32,14 +51,18 @@ export const LOCAL_PROFILES: Record<LocalProfileId, LocalProfile> = {
       ollama: 'qwen3.5:4b'
     },
     // Qwen3.5 thinks by default (huggingface.co/Qwen/Qwen3.5-4B model card).
-    disableThinking: true
+    disableThinking: true,
+    maxTokensChat: DEFAULT_MAX_TOKENS_CHAT,
+    maxTokensTool: DEFAULT_MAX_TOKENS_TOOL
   },
   'm5pro-64gb': {
     id: 'm5pro-64gb',
     label: 'Mac Mini M5 Pro 64 GB: untuned placeholder (server default model)',
     tuned: false,
     models: { llamacpp: '', mlx: '', ollama: '' },
-    disableThinking: true
+    disableThinking: true,
+    maxTokensChat: DEFAULT_MAX_TOKENS_CHAT,
+    maxTokensTool: DEFAULT_MAX_TOKENS_TOOL
   }
 }
 
