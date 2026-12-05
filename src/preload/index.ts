@@ -5,6 +5,7 @@ export interface OrdisBridge {
   getSettings: () => Promise<PublicSettings>
   saveSettings: (patch: Partial<PublicSettings> & { apiKey?: string; clearApiKey?: boolean }) => Promise<PublicSettings>
   testConnection: () => Promise<{ ok: boolean; error?: string }>
+  clearHistory: () => Promise<{ ok: true }>
   sendChat: (text: string) => Promise<void>
   setInteractive: (next: boolean) => Promise<void>
   setHitHover: (over: boolean) => Promise<void>
@@ -30,6 +31,7 @@ const bridge: OrdisBridge = {
   getSettings: () => ipcRenderer.invoke('settings:get'),
   saveSettings: (patch) => ipcRenderer.invoke('settings:save', patch),
   testConnection: () => ipcRenderer.invoke('settings:test'),
+  clearHistory: () => ipcRenderer.invoke('history:clear'),
   sendChat: (text) => ipcRenderer.invoke('chat:send', text),
   setInteractive: (next) => ipcRenderer.invoke('overlay:set-interactive', next),
   setHitHover: (over) => ipcRenderer.invoke('overlay:hit-hover', over),

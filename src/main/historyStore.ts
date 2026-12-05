@@ -11,6 +11,11 @@ export function loadHistoryFile(file: string, now = Date.now()): ChatMessage[] {
   return readOrQuarantine(file, parseHistoryJson, [], now)
 }
 
+/** Clear history on disk by atomically writing an empty history (never a partial or missing file). */
+export function clearHistoryFile(file: string): void {
+  saveHistoryFile(file, [])
+}
+
 export function saveHistoryFile(file: string, history: readonly ChatMessage[]): void {
   writeFileAtomic(file, serializeHistoryJson(history), HISTORY_FILE_MODE)
 }

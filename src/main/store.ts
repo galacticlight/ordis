@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { writeFileAtomic } from './atomicWrite'
 import { readOrQuarantine } from './quarantineCorrupt'
-import { loadHistoryFile, saveHistoryFile } from './historyStore'
+import { clearHistoryFile, loadHistoryFile, saveHistoryFile } from './historyStore'
 import {
   DEFAULT_SETTINGS,
   type AppSettings,
@@ -154,4 +154,8 @@ export function loadHistory(): ChatMessage[] {
 
 export function saveHistory(history: readonly ChatMessage[]): void {
   saveHistoryFile(historyFile(), history)
+}
+
+export function clearHistory(): void {
+  clearHistoryFile(historyFile())
 }

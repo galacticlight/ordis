@@ -10,6 +10,7 @@ import { guardOutgoing } from '../shared/personality/traps'
 import { ingestOperatorUtterance } from '../shared/memory/operatorMemory'
 import { health, streamChatCompletion, LlmError } from '../shared/llm/provider'
 import {
+  clearHistory,
   loadHistory,
   loadMemory,
   loadSettings,
@@ -192,6 +193,12 @@ function stopCursorPoll(): void {
   cursorPoll = null
 }
 
+/** Clear in-memory chat history and history.json (atomic write). Operator memory is untouched. */
+function clearConversationHistory(): void {
+  history = []
+  clearHistory()
+}
+
 function persist(): void {
   saveSettings(settings)
   saveMemory(memory)
@@ -360,12 +367,13 @@ async function runChat(text: string): Promise<void> {
       if (!settings.voiceOutEnabled) cancelTtsQueue()
       sendOverlay('ordis:settings', toPublicSettings(settings))
     }
-    history.push(newMessage('operator', trimmed))
+    if (habitat.clearHistory) clearConversationHistory()
+    else history.push(newMessage('operator', trimmed))
     const full = guardOutgoing(habitat.reply)
     sendOverlay('ordis:status', 'speaking')
     for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
     speak(full)
-    history.push(newMessage('ordis', full))
+    if (!habitat.clearHistory) history.push(newMessage('ordis', full))
     history = capHistory(history)
     persist()
     sendOverlay('ordis:status', 'idle')
@@ -466,6 +474,10 @@ function registerIpc(): void {
     sendOverlay('ordis:settings', toPublicSettings(settings))
     sendOverlay('ordis:captions', settings.captionsEnabled)
     return toPublicSettings(settings)
+  })
+  ipcMain.handle('history:clear', (): { ok: true } => {
+    clearConversationHistory()
+    return { ok: true }
   })
   ipcMain.handle('settings:test', async () => {
     if (!settings.apiKey.trim()) return { ok: false, error: 'No key stored. Ordis will speak from local precepts.' }

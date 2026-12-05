@@ -18,6 +18,7 @@ const note = document.getElementById('note') as HTMLParagraphElement
 const saveBtn = document.getElementById('save') as HTMLButtonElement
 const testBtn = document.getElementById('test') as HTMLButtonElement
 const clearKeyBtn = document.getElementById('clearKey') as HTMLButtonElement
+const clearHistoryBtn = document.getElementById('clearHistory') as HTMLButtonElement
 
 function describeKey(settings: PublicSettings): string {
   return harborLinkCue(settings.hasApiKey)
@@ -103,6 +104,16 @@ clearKeyBtn.addEventListener('click', async () => {
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Could not unlink Harbor.'
     note.textContent = message
+  }
+})
+
+clearHistoryBtn.addEventListener('click', async () => {
+  if (!window.confirm('Clear the saved conversation history? Operator notes are kept.')) return
+  try {
+    await window.ordis.clearHistory()
+    note.textContent = 'Conversation history cleared. Operator notes kept.'
+  } catch (error) {
+    note.textContent = error instanceof Error ? error.message : 'Could not clear conversation history.'
   }
 })
 
