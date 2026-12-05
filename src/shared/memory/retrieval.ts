@@ -10,6 +10,12 @@ import type { OperatorMemory } from '../types'
 export interface MemoryItem {
   id: string
   text: string
+  /**
+   * Recency ordinal (larger = newer). OperatorMemory stores no per-item time; likes/dislikes/notes
+   * are append-only arrays, so the array index is the only recency signal on disk today.
+   * When absent, the item's position in the list passed to retrieval is used.
+   */
+  createdAt?: number
 }
 
 export interface Embedder {
@@ -27,9 +33,9 @@ export interface Retrieved {
 
 export function itemsFromMemory(memory: OperatorMemory): MemoryItem[] {
   const items: MemoryItem[] = []
-  memory.likes.forEach((v, i) => items.push({ id: `like:${i}`, text: `Operator likes ${v}` }))
-  memory.dislikes.forEach((v, i) => items.push({ id: `dislike:${i}`, text: `Operator dislikes ${v}` }))
-  memory.notes.forEach((v, i) => items.push({ id: `note:${i}`, text: v }))
+  memory.likes.forEach((v, i) => items.push({ id: `like:${i}`, text: `Operator likes ${v}`, createdAt: i }))
+  memory.dislikes.forEach((v, i) => items.push({ id: `dislike:${i}`, text: `Operator dislikes ${v}`, createdAt: i }))
+  memory.notes.forEach((v, i) => items.push({ id: `note:${i}`, text: v, createdAt: i }))
   for (const [k, v] of Object.entries(memory.facts)) items.push({ id: `fact:${k}`, text: `${k}: ${v}` })
   return items
 }
@@ -72,6 +78,71 @@ export function bm25Rank(query: string, items: readonly MemoryItem[], k = 5): Re
     .slice(0, k)
 }
 
+function kindOf(id: string): string {
+  const i = id.indexOf(':')
+  return i < 0 ? '' : id.slice(0, i)
+}
+
+/** Supersession tuning (fail-fast spike; measured on eval/recall/recall.v1.jsonl, see docs/memory-v2.md). */
+export const SUPERSEDE_MIN_SHARED = 2
+export const SUPERSEDE_MIN_SCORE_RATIO = 0.75
+/** Shared tokens only count when rare in the store (template words like "Operator likes" do not). */
+export const SUPERSEDE_MAX_DF_RATIO = 0.1
+
+/**
+ * Prefer newer over superseded memories. Among ranked candidates, when a newer item of the same
+ * kind shares at least SUPERSEDE_MIN_SHARED rare content tokens with an older one and scores at least
+ * SUPERSEDE_MIN_SCORE_RATIO of it, the newer item is moved directly ahead of the older one. Only
+ * tokens that are rare in the store (document frequency <= max(3, 10% of items)) count as shared.
+ * Nothing is dropped; only order changes.
+ */
+export function preferNewer(
+  ranked: Retrieved['items'],
+  all: readonly MemoryItem[]
+): Retrieved['items'] {
+  const order = new Map(all.map((item, i) => [item.id, item.createdAt ?? i]))
+  const df = new Map<string, number>()
+  for (const item of all) for (const t of new Set(tokenize(item.text))) df.set(t, (df.get(t) ?? 0) + 1)
+  const maxDf = Math.max(3, SUPERSEDE_MAX_DF_RATIO * all.length)
+  const tokens = new Map(
+    ranked.map((r) => [r.item.id, new Set(tokenize(r.item.text).filter((t) => (df.get(t) ?? 0) <= maxDf))])
+  )
+  const out = [...ranked]
+  for (let pass = 0; pass < out.length; pass += 1) {
+    let moved = false
+    for (let i = 0; i < out.length && !moved; i += 1) {
+      for (let j = i + 1; j < out.length; j += 1) {
+        const older = out[i]
+        const newer = out[j]
+        if (kindOf(older.item.id) !== kindOf(newer.item.id)) continue
+        if ((order.get(newer.item.id) ?? 0) <= (order.get(older.item.id) ?? 0)) continue
+        if (newer.score < SUPERSEDE_MIN_SCORE_RATIO * older.score) continue
+        const a = tokens.get(older.item.id) ?? new Set<string>()
+        let shared = 0
+        for (const t of tokens.get(newer.item.id) ?? []) if (a.has(t)) shared += 1
+        if (shared < SUPERSEDE_MIN_SHARED) continue
+        out.splice(j, 1)
+        out.splice(i, 0, newer)
+        moved = true
+        break
+      }
+    }
+    if (!moved) break
+  }
+  return out
+}
+
+/** BM25 over a wider pool, then newer-over-superseded reordering, then top k. */
+export function rankMemories(
+  query: string,
+  items: readonly MemoryItem[],
+  k = 5,
+  opts: { recency?: boolean } = {}
+): Retrieved['items'] {
+  if (opts.recency === false) return bm25Rank(query, items, k)
+  return preferNewer(bm25Rank(query, items, k * 2), items).slice(0, k)
+}
+
 export function cosine(a: readonly number[], b: readonly number[]): number {
   let dot = 0
   let na = 0
@@ -87,10 +158,11 @@ export function cosine(a: readonly number[], b: readonly number[]): number {
 export async function retrieve(
   query: string,
   items: readonly MemoryItem[],
-  opts: { k?: number; embedder?: Embedder | null } = {}
+  opts: { k?: number; embedder?: Embedder | null; recency?: boolean } = {}
 ): Promise<Retrieved> {
   const k = opts.k ?? 5
-  if (!opts.embedder) return { method: 'bm25', items: bm25Rank(query, items, k), fallbackReason: 'no embedder' }
+  const keyword = () => rankMemories(query, items, k, { recency: opts.recency })
+  if (!opts.embedder) return { method: 'bm25', items: keyword(), fallbackReason: 'no embedder' }
   try {
     const vecs = await opts.embedder.embed([query, ...items.map((i) => i.text)])
     if (vecs.length !== items.length + 1) throw new Error('embedder returned wrong count')
@@ -102,6 +174,6 @@ export async function retrieve(
     return { method: 'embedding', items: ranked }
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)
-    return { method: 'bm25', items: bm25Rank(query, items, k), fallbackReason: reason }
+    return { method: 'bm25', items: keyword(), fallbackReason: reason }
   }
 }

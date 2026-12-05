@@ -64,3 +64,57 @@ Format and retrieval-only harness: `eval/recall/README.md`, `eval/recall/harness
 - A2. Plaintext-at-rest (0600) is acceptable for history, as for memory.json today; encryption via `safeStorage` is possible but not proposed yet.
 - A3. The network guard catches calls made through the patched module exports; a library holding a pre-captured reference, or native code opening sockets, would bypass it. The probe and the test import Transformers.js after the guard is installed.
 - A4. Main-process wiring is verified by a source-guard test and code reading; the Electron app was not launched on the box (no display).
+
+## 6. Recall measurements on `recall.v1.jsonl` (retrieval hit@k only; no figure is a target or a pass)
+
+Set: `eval/recall/recall.v1.jsonl` (50 items, 44 with expected memories, 6 abstain) and
+`recall.corpus.v1.json` (55 synthetic memories) from the Assistant Evaluation Lead, branch
+`eval/recall-set-v1` @ `9d10fb6`, merged into this branch at `04dd013`. 85% end-to-end stays a placeholder
+(gap doc A4); hit@k is a retrieval proxy, not end-to-end recall.
+
+Machine for all runs: this box (Linux 6.12.113+ x86_64, 8 vCPU, Node v24.22.1), not the Mac Mini.
+"hit" = all expected ids in top k; "stale" = expected id ranked above every surfaced superseded id
+(temporal items); abstain rows report how often retrieval returned nothing.
+
+### 6.1 BM25 baseline (pre-v2 ranking)
+Command: `npx vite-node eval/recall/run.ts` at `04dd013` (before any ranking change). Output saved from
+the run; matches the Evaluation Lead's reported numbers.
+
+| category | k=3 | k=5 |
+|---|---|---|
+| fact | 6/6 | 6/6 |
+| paraphrase | 0/7 | 0/7 |
+| temporal | 5/6, stale 1/6 | 5/6, stale 1/6 |
+| multi | 5/6 | 6/6 |
+| distractor | 6/6 | 6/6 |
+| abstain (empty) | 2/6 | 2/6 |
+| preference | 6/6 | 6/6 |
+| disambiguation | 7/7 | 7/7 |
+| **all scored** | **35/44** | **36/44** |
+
+### 6.2 (a) Newer-over-superseded preference
+- Timestamp finding: OperatorMemory stores no per-item time, only a whole-object `updatedAt`
+  (`src/shared/types.ts:60-68`). Notes/likes/dislikes are append-only arrays (`rememberNote` pushes,
+  `src/shared/memory/operatorMemory.ts:65-73`; `applyProposal` pushes, `src/shared/memory/proposals.ts`),
+  so array index is the recency signal. `MemoryItem.createdAt` (optional ordinal) is set from that index in
+  `itemsFromMemory`; the eval uses list position (the README defines array order as time order). Facts are
+  overwritten by key, so they never need supersession. Real per-item timestamps = schema change, proposed below.
+- Rule (`preferNewer` / `rankMemories`, `src/shared/memory/retrieval.ts`): BM25 over 2k candidates; a newer
+  item of the same kind that shares >= 2 rare tokens (df <= max(3, 10% of items)) with an older one and scores
+  >= 0.75x of it moves directly ahead of it; then top k. Nothing is dropped.
+- Iterations: 2. Iteration 1 (no rare-token filter) scored all 32/44 at k=3 (multi 3/6, preference 5/6)
+  because "Operator likes …" template words linked unrelated likes; iteration 2 added the df filter.
+- Command: `npx vite-node eval/recall/compare.ts` (adds `eval/recall/compare.ts`; data files untouched).
+
+| category | bm25 k=3 | +recency k=3 | bm25 k=5 | +recency k=5 |
+|---|---|---|---|---|
+| temporal | 5/6, stale 1/6 | 5/6, stale **5/6** | 5/6, stale 1/6 | 5/6, stale **5/6** |
+| multi | 5/6 | **4/6** | 6/6 | 6/6 |
+| all other categories | unchanged | unchanged | unchanged | unchanged |
+| **all scored** | 35/44 | **34/44** | 36/44 | 36/44 |
+
+Per-item: stale fixed on r-014, r-015, r-017, r-019; r-018 is still a miss (the newer note shares no word
+with the question; a paraphrase problem). Regression at k=3 only: r-020 ("two Maras") — "Sister Mara's
+bakery" (newer) was moved ahead of a correct Mara note, i.e. same subject, different attribute, treated as an
+update. Runtime injects k=5 (`MEMORY_INJECT_K`), where hits are unchanged, so recency is **on** in the prompt
+path. Caveat: the rule was tuned on this same set (no held-out split), so these numbers flatter it.

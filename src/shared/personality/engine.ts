@@ -12,7 +12,7 @@ import { greeting, idleChatter, statusLine } from './idle'
 import { buildSystemPrompt, REQUIRED_PRECEPT_FRAGMENTS, SIGNATURE_LINE } from './precepts'
 import { getPack } from './pack'
 import { guardOutgoing, isClean } from './traps'
-import { bm25Rank, itemsFromMemory } from '../memory/retrieval'
+import { itemsFromMemory, rankMemories } from '../memory/retrieval'
 
 export { SIGNATURE_LINE, REQUIRED_PRECEPT_FRAGMENTS, buildSystemPrompt }
 export { greeting, idleChatter, statusLine }
@@ -29,13 +29,14 @@ export const MEMORY_INJECT_K = 5
 
 /**
  * Memory block for the system prompt. With at most MEMORY_INJECT_K items (or no query) every item is
- * pasted, exactly as before. With more, only the top-k BM25 matches for `query` are injected.
+ * pasted, exactly as before. With more, only the top-k BM25 matches for `query` are injected,
+ * with newer memories moved ahead of ones they supersede (rankMemories).
  * BM25 is pure in-process code; the embedder stays off here (see docs/memory-v2.md).
  */
 export function formatMemoryBlock(memory: OperatorMemory, query?: string): string {
   const items = itemsFromMemory(memory)
   if (query === undefined || items.length <= MEMORY_INJECT_K) return formatAllMemory(memory)
-  const top = bm25Rank(query, items, MEMORY_INJECT_K)
+  const top = rankMemories(query, items, MEMORY_INJECT_K)
   const lines: string[] = [
     `Preferred address: ${memory.addressAs}`,
     `Operator true name (rarely use): ${memory.operatorName}`

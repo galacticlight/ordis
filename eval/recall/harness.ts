@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { retrieve, type Embedder, type MemoryItem } from '../../src/shared/memory/retrieval'
+import { retrieve, type MemoryItem } from '../../src/shared/memory/retrieval'
 
 export interface RecallItem {
   id: string
@@ -54,7 +54,7 @@ export function loadRecallSet(file: string): RecallItem[] {
 /** Retrieval-only score. `hit` is null for items with no expected memory (history / forgotten / abstain). */
 export async function runRetrievalEval(
   items: readonly RecallItem[],
-  opts: { k?: number; embedder?: Embedder | null } = {}
+  opts: Parameters<typeof retrieve>[2] = {}
 ): Promise<{ rows: RetrievalRow[]; scored: number; hits: number }> {
   const rows: RetrievalRow[] = []
   for (const item of items) {
