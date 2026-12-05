@@ -149,8 +149,10 @@ clearKeyBtn.addEventListener('click', async () => {
 clearHistoryBtn.addEventListener('click', async () => {
   if (!window.confirm('Clear the saved conversation history? Operator notes are kept.')) return
   try {
-    await window.ordis.clearHistory()
-    note.textContent = 'Conversation history cleared. Operator notes kept.'
+    const result = await window.ordis.clearHistory()
+    note.textContent = result.ok
+      ? 'Conversation history cleared. Operator notes kept.'
+      : 'Could not clear conversation history.'
   } catch (error) {
     note.textContent = error instanceof Error ? error.message : 'Could not clear conversation history.'
   }
@@ -166,3 +168,10 @@ testBtn.addEventListener('click', async () => {
 
 void load()
 void refreshProposals()
+void window.ordis.memoryStatus().then(({ degraded }) => {
+  if (!degraded) return
+  const el = document.getElementById('memory-status') as HTMLParagraphElement
+  el.textContent =
+    'Memory is read-only this session: Ordis could not safely upgrade memory.json, so new memories will not be saved until the next start. Your existing file is untouched.'
+  el.hidden = false
+})

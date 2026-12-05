@@ -6,7 +6,8 @@ export interface OrdisBridge {
   getSettings: () => Promise<PublicSettings>
   saveSettings: (patch: Partial<PublicSettings> & { apiKey?: string; clearApiKey?: boolean }) => Promise<PublicSettings>
   testConnection: () => Promise<{ ok: boolean; error?: string }>
-  clearHistory: () => Promise<{ ok: true }>
+  clearHistory: () => Promise<{ ok: boolean }>
+  memoryStatus: () => Promise<{ degraded: string | null }>
   listProposals: () => Promise<MemoryProposal[]>
   confirmProposal: (id: string) => Promise<MemoryProposal[]>
   rejectProposal: (id: string) => Promise<MemoryProposal[]>
@@ -36,6 +37,7 @@ const bridge: OrdisBridge = {
   saveSettings: (patch) => ipcRenderer.invoke('settings:save', patch),
   testConnection: () => ipcRenderer.invoke('settings:test'),
   clearHistory: () => ipcRenderer.invoke('history:clear'),
+  memoryStatus: () => ipcRenderer.invoke('memory:status'),
   listProposals: () => ipcRenderer.invoke('proposals:list'),
   confirmProposal: (id) => ipcRenderer.invoke('proposals:confirm', id),
   rejectProposal: (id) => ipcRenderer.invoke('proposals:reject', id),

@@ -80,6 +80,6 @@ describe('IPC and Settings wiring (source guard; Electron not launched)', () => 
   it('preload exposes clearHistory and Settings has a confirmed button', () => {
     expect(preload).toContain("clearHistory: () => ipcRenderer.invoke('history:clear')")
     expect(html).toContain('id="clearHistory"')
-    expect(settings).toMatch(/window\.confirm\([\s\S]*?\)\) return\s*\n\s*try \{\s*\n\s*await window\.ordis\.clearHistory\(\)/)
+    expect(settings).toMatch(/window\.confirm\([\s\S]*?\)\) return\s*\n\s*try \{\s*\n\s*(?:const result = )?await window\.ordis\.clearHistory\(\)/)
   })
 })

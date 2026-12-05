@@ -21,6 +21,7 @@ import {
   clearHistory,
   loadHistory,
   loadMemory,
+  memoryDegradedReason,
   loadProposals,
   loadSettings,
   loadTasks,
@@ -31,6 +32,7 @@ import {
   saveTasks,
   toPublicSettings
 } from './store'
+import { isSenderWindow } from './ipcSender'
 import { capHistory } from '../shared/memory/chatHistory'
 import { PlaintextKeyRefused } from '../shared/secrets'
 import { cancelTtsQueue, enqueueSynthesize, primePackagedEspeakEnv, ttsAvailable } from './tts'
@@ -515,12 +517,19 @@ function registerIpc(): void {
     sendOverlay('ordis:captions', settings.captionsEnabled)
     return toPublicSettings(settings)
   })
-  ipcMain.handle('history:clear', (): { ok: true } => {
+  // history:clear, proposals:* and memory:status are Settings-window controls: same sender rule as fromOverlay.
+  const fromSettings = (sender: Electron.WebContents): boolean => isSenderWindow(sender, settingsWin)
+  ipcMain.handle('history:clear', (e): { ok: boolean } => {
+    if (!fromSettings(e.sender)) return { ok: false }
     clearConversationHistory()
     return { ok: true }
   })
-  ipcMain.handle('proposals:list', (): MemoryProposal[] => pendingProposals)
-  ipcMain.handle('proposals:confirm', (_e, id: string): MemoryProposal[] => {
+  ipcMain.handle('memory:status', (e): { degraded: string | null } => ({
+    degraded: fromSettings(e.sender) ? memoryDegradedReason() : null
+  }))
+  ipcMain.handle('proposals:list', (e): MemoryProposal[] => (fromSettings(e.sender) ? pendingProposals : []))
+  ipcMain.handle('proposals:confirm', (e, id: string): MemoryProposal[] => {
+    if (!fromSettings(e.sender)) return []
     const result = confirmProposal({ memory, pending: pendingProposals }, String(id))
     if (result.applied) {
       memory = result.memory
@@ -529,7 +538,8 @@ function registerIpc(): void {
     setPendingProposals(result.pending)
     return pendingProposals
   })
-  ipcMain.handle('proposals:reject', (_e, id: string): MemoryProposal[] => {
+  ipcMain.handle('proposals:reject', (e, id: string): MemoryProposal[] => {
+    if (!fromSettings(e.sender)) return []
     setPendingProposals(rejectProposal(pendingProposals, String(id)))
     return pendingProposals
   })
