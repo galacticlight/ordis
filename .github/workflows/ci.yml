@@ -51,6 +51,10 @@ jobs:
       - run: npm run build
       - name: Vendor q8 Kokoro ONNX and espeak-ng
         run: node scripts/vendorVoiceExtras.cjs
+        env:
+          ORDIS_VENDOR_ARCH: arm64
+      - name: Confirm fp32 Kokoro was not vendored
+        run: test ! -e vendor/voice/kokoro/onnx-community/Kokoro-82M-v1.0-ONNX/onnx/model.onnx
       - name: Package unsigned darwin-arm64 dir
         run: npx electron-builder --mac dir --arm64
         env:

@@ -36,7 +36,7 @@ extraResources:
     to: personality
   - from: resources/icon.png
     to: icon.png
-  # Pack-time Kokoro ONNX (q8 + fp32) + espeak-ng (scripts/vendorVoiceExtras.cjs)
+  # Pack-time Kokoro ONNX (q8 always; fp32 only when vendored for x86) + espeak-ng (scripts/vendorVoiceExtras.cjs)
   - from: vendor/voice/kokoro
     to: kokoro
   - from: vendor/voice/espeak-ng

@@ -1,9 +1,11 @@
 "use strict"
 
 /**
- * Pack-time vendor: Kokoro ONNX (q8 + fp32; onnx-community/Kokoro-82M-v1.0-ONNX) and
+ * Pack-time vendor: Kokoro ONNX (onnx-community/Kokoro-82M-v1.0-ONNX) and
  * a platform espeak-ng binary (+ dylibs/data on mac/linux). Do not commit the blobs.
- * fp32 (model.onnx) is required on x86, where ORT's AMX int8 path corrupts q8.
+ * darwin-arm64 (and other non-x86 packs) ship q8 only (onnx/model_quantized.onnx).
+ * x86 packs also include fp32 (onnx/model.onnx), required where ORT's AMX int8 path
+ * corrupts q8. Arch comes from ORDIS_VENDOR_ARCH, otherwise process.arch.
  */
 
 const { execFileSync, spawnSync } = require("node:child_process")
@@ -13,7 +15,8 @@ const {
   existsSync,
   mkdirSync,
   readdirSync,
-  statSync
+  statSync,
+  unlinkSync
 } = require("node:fs")
 const https = require("node:https")
 const { basename, dirname, join } = require("node:path")
@@ -27,15 +30,31 @@ const MODEL_DIR = join(KOKORO_ROOT, MODEL_ID)
 const ESPEAK_DIR = join(VENDOR, "espeak-ng")
 const HF = "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main"
 
-const KOKORO_FILES = [
+const KOKORO_COMMON_FILES = [
   "config.json",
   "tokenizer.json",
   "tokenizer_config.json",
   "onnx/model_quantized.onnx",
-  "onnx/model.onnx",
   "voices/am_michael.bin",
   "voices/am_puck.bin"
 ]
+const KOKORO_FP32_FILE = "onnx/model.onnx"
+
+function isX86Arch(arch) {
+  return arch === "x64" || arch === "ia32" || arch === "x32"
+}
+
+/** Pack arch: ORDIS_VENDOR_ARCH wins so a darwin-arm64 CI job stays q8-only. */
+function resolveVendorArch(env = process.env, fallback = process.arch) {
+  const pinned = typeof env.ORDIS_VENDOR_ARCH === "string" ? env.ORDIS_VENDOR_ARCH.trim() : ""
+  return pinned || fallback
+}
+
+/** Files to vendor and pack for this CPU arch. q8 is always included; fp32 only on x86. */
+function kokoroFilesForArch(arch = process.arch) {
+  if (isX86Arch(arch)) return [...KOKORO_COMMON_FILES, KOKORO_FP32_FILE]
+  return [...KOKORO_COMMON_FILES]
+}
 
 function log(message) {
   console.log(`[vendor-voice] ${message}`)
@@ -81,8 +100,10 @@ function download(url, dest) {
   })
 }
 
-async function vendorKokoro() {
-  for (const rel of KOKORO_FILES) {
+async function vendorKokoro(arch = resolveVendorArch()) {
+  const files = kokoroFilesForArch(arch)
+  log(`kokoro files for ${arch}: ${files.join(", ")}`)
+  for (const rel of files) {
     const dest = join(MODEL_DIR, rel)
     if (existsSync(dest) && statSync(dest).size > 0) {
       log(`keep ${rel}`)
@@ -90,6 +111,12 @@ async function vendorKokoro() {
     }
     log(`fetch ${rel}`)
     await download(`${HF}/${rel}?download=true`, dest)
+  }
+  // A leftover fp32 blob from a previous x86 vendor run must not be packed on arm64.
+  const fp32Dest = join(MODEL_DIR, KOKORO_FP32_FILE)
+  if (!files.includes(KOKORO_FP32_FILE) && existsSync(fp32Dest)) {
+    unlinkSync(fp32Dest)
+    log(`drop ${KOKORO_FP32_FILE} (not packed on ${arch})`)
   }
 }
 
@@ -264,7 +291,18 @@ async function main() {
   log("voice extras ready")
 }
 
-main().catch((error) => {
-  console.error("[vendor-voice]", error instanceof Error ? error.message : error)
-  process.exit(1)
-})
+module.exports = {
+  KOKORO_COMMON_FILES,
+  KOKORO_FP32_FILE,
+  isX86Arch,
+  resolveVendorArch,
+  kokoroFilesForArch,
+  vendorKokoro
+}
+
+if (require.main === module) {
+  main().catch((error) => {
+    console.error("[vendor-voice]", error instanceof Error ? error.message : error)
+    process.exit(1)
+  })
+}
