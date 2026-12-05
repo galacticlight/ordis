@@ -1,6 +1,4 @@
-import { pick } from '../util/pick'
 import { getPack } from './pack'
-import { SIGNATURE_LINE } from './precepts'
 
 export function looksLikeApiConfigured(apiKey: string, baseUrl: string): boolean {
   return apiKey.trim().length > 0 && baseUrl.trim().length > 0
@@ -36,6 +34,17 @@ export function isWhoRequest(text: string): boolean {
   return /\b(who are you|who is ordis|your name|what are you)\b/i.test(text)
 }
 
+const ADDRESSES_ORDIS = /\b(you|your|yourself|ordis)\b/i
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/**
+ * Lore answers only when the question is about Ordis (it says you/your/Ordis) and a tag matches as a
+ * whole word. Before this, "who won the world series" matched trigger "who" + tag "who", and "weather
+ * before noon" matched tag "before", so unrelated questions got identity or backstory lines.
+ */
 export function matchLore(operatorText: string): string | null {
   const pack = getPack()
   const lower = operatorText.toLowerCase()
@@ -46,18 +55,63 @@ export function matchLore(operatorText: string): string | null {
   ) {
     return null
   }
+  if (!ADDRESSES_ORDIS.test(lower)) {
+    return null
+  }
   for (const fact of pack.lore) {
     if (fact.unprompted) {
       continue
     }
-    if (fact.tags.some((tag) => lower.includes(tag.toLowerCase()))) {
+    if (fact.tags.some((tag) => new RegExp(`(?<![\\w-])${escapeRegExp(tag.toLowerCase())}(?![\\w-])`).test(lower))) {
       return `${fact.text} Ordis remains at your side, Operator.`
     }
   }
   return null
 }
 
-export function routeLocalReply(operatorText: string, random: () => number = Math.random): string {
+/**
+ * Short-form rule for conversational precepts (hello, thanks, status, help, rest, goodbye, who, joke).
+ * A pattern only counts when the utterance is essentially that phrase: after removing the matched span and
+ * a small set of filler words, at most MAX_EXTRA_WORDS words may remain. "help" / "hi Ordis I'm back" /
+ * "thanks so much" pass; "help me with calculus", "what is the status of the war in Ukraine",
+ * "hey what is the tallest mountain" do not, so they reach the model, or the honest offline line.
+ */
+export const MAX_EXTRA_WORDS = 1
+const FILLER_WORDS = new Set([
+  'ordis', 'operator', 'please', 'there', 'again', 'back', 'i', "i'm", 'im', 'am', 'you', 'a', 'an', 'me', 'my',
+  'your', 'the', 'tell', 'one', 'some', 'another', 'so', 'very', 'much', 'lot', 'for', 'that', 'what', "what's",
+  'is', 'are', 'can', 'could', 'do', 'how'
+])
+
+export function isShortFormMatch(text: string, pattern: RegExp): boolean {
+  const m = pattern.exec(text)
+  if (!m) return false
+  const rest = `${text.slice(0, m.index)} ${text.slice(m.index + m[0].length)}`
+    .toLowerCase()
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[^a-z0-9'\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length > 0 && !FILLER_WORDS.has(w))
+  return rest.length <= MAX_EXTRA_WORDS
+}
+
+const SHORT_FORM_INTENTS = new Set(['who', 'hello', 'thanks', 'recall', 'status', 'help', 'rest', 'goodbye'])
+const WHO_RE = /\b(who are you|who is ordis|your name|what are you)\b/i
+const JOKE_RE = /\b(joke|witticism|pun|make me laugh)\b/i
+
+/** Honest line when no tier is reachable and no precept clearly matches (replaces a random unrelated canned line). */
+export const OFFLINE_UNANSWERED_UNLINKED =
+  'Operator, Ordis cannot answer that offline. Add a Harbor key in Settings, or start a local model, and Ordis will answer in full.'
+/** Same, when a Harbor key is stored but the link failed; always spoken after the "live link failed" prefix. */
+export const OFFLINE_UNANSWERED_LINKED =
+  'Ordis cannot answer that until a model is reachable. Check the Harbor link in Settings, or start a local model.'
+
+export function offlineUnansweredReply(linked: boolean): string {
+  return linked ? OFFLINE_UNANSWERED_LINKED : OFFLINE_UNANSWERED_UNLINKED
+}
+
+/** The precept reply when one clearly matches; null otherwise (no random filler). */
+export function matchPrecept(operatorText: string): string | null {
   const pack = getPack()
   const text = operatorText.trim()
   if (isFaultPerformanceRequest(text)) {
@@ -69,11 +123,11 @@ export function routeLocalReply(operatorText: string, random: () => number = Mat
   if (isGadgetInsult(text)) {
     return pack.gadget_refuse
   }
-  if (isWhoRequest(text)) {
+  if (isShortFormMatch(text, WHO_RE)) {
     const who = pack.intents.find((i) => i.id === 'who')
     return who?.reply ?? `${pack.north_star} I keep this habitat for you, Operator.`
   }
-  if (/\b(joke|witticism|pun|make me laugh)\b/i.test(text)) {
+  if (isShortFormMatch(text, JOKE_RE)) {
     return 'Ordis analysed a frustrating interface. Error: not a number. Did the Operator enjoy this witticism?'
   }
   const lore = matchLore(text)
@@ -84,18 +138,26 @@ export function routeLocalReply(operatorText: string, random: () => number = Mat
     if (intent.id === 'who') {
       continue
     }
-    if (new RegExp(intent.pattern, 'i').test(text)) {
+    const re = new RegExp(intent.pattern, 'i')
+    if (SHORT_FORM_INTENTS.has(intent.id) ? isShortFormMatch(text, re) : re.test(text)) {
       return intent.reply
     }
   }
-  if (pack.fallbacks.length === 0) {
-    return SIGNATURE_LINE
-  }
-  return pick(pack.fallbacks, random)
+  return null
 }
 
-export function pickFallback(operatorText: string, random: () => number = Math.random): string {
-  return routeLocalReply(operatorText, random)
+export interface RouteOptions {
+  /** A Harbor key and base URL are stored (the link may have failed). Picks the wording of the honest line. */
+  linked?: boolean
+}
+
+/** `_random` is kept for call-site compatibility; the random canned filler it used to pick is gone. */
+export function routeLocalReply(operatorText: string, _random: () => number = Math.random, options: RouteOptions = {}): string {
+  return matchPrecept(operatorText) ?? offlineUnansweredReply(options.linked === true)
+}
+
+export function pickFallback(operatorText: string, random: () => number = Math.random, options: RouteOptions = {}): string {
+  return routeLocalReply(operatorText, random, options)
 }
 
 export function offlineNotice(): string {
