@@ -407,6 +407,7 @@ async function runChat(text: string): Promise<void> {
         console.info(`[ordis] first token via ${event.tier}: ${event.msFromRequest} ms from request, ${event.msFromTurn} ms from turn`)
         continue
       }
+      if (event.type !== 'token') continue // tool_calls belong to an injected tools stream, not the plain caption path
       for (const chunk of live.push(event.value)) sendOverlay('ordis:chunk', chunk)
       speakLiveDelta(live.text, prefix)
     }
