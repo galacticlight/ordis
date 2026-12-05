@@ -47,6 +47,7 @@ import { PlaintextKeyRefused } from '../shared/secrets'
 import { cancelTtsQueue, enqueueSynthesize, primePackagedEspeakEnv, ttsAvailable } from './tts'
 import { startOsPlayback } from './playback'
 import { createTaskClock, formatFireLine, handleHabitatTurn } from '../shared/habitat/tasks'
+import { answerClockQuery } from '../shared/habitat/clockQuery'
 import { setKokoroCache, warmupKokoro } from './kokoro'
 import { canSpeak, consumeGreeting, createVoiceGate, unlock } from '../shared/audio/voiceGate'
 import { isHabitatRequestAllowed, overlayContentSecurityPolicy, type HabitatAllowOrigins } from '../shared/security/habitatRequest'
@@ -455,6 +456,20 @@ async function runChat(text: string): Promise<void> {
     setPendingProposals(proposalTurn.pending)
     history.push(newMessage('operator', trimmed))
     const full = guardOutgoing(proposalTurn.reply)
+    sendOverlay('ordis:status', 'speaking')
+    for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
+    speak(full)
+    history.push(newMessage('ordis', full))
+    history = capHistory(history)
+    persist()
+    sendOverlay('ordis:status', 'idle')
+    return
+  }
+  // Local time/date: answered from the system clock and locale, before the habitat router, the model and the offline path.
+  const clockReply = answerClockQuery(trimmed)
+  if (clockReply) {
+    history.push(newMessage('operator', trimmed))
+    const full = guardOutgoing(clockReply)
     sendOverlay('ordis:status', 'speaking')
     for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
     speak(full)
