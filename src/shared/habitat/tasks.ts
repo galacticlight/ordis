@@ -3,12 +3,15 @@ import {
   forgetFromUtterance,
   forgetReply,
   ingestOperatorUtterance,
+  foldApostrophes,
+  isDontLetMeForget,
   isForgetQuery,
   isRecallQuery,
   memoryChanged,
   recallSpeech
 } from '../memory/operatorMemory'
 import { harborLinkCue } from '../harborCue'
+import { isHelpQuery } from './helpQuery'
 
 export const HABITAT_TZ = 'America/Los_Angeles'
 export const MAX_PENDING_TASKS = 20
@@ -70,7 +73,21 @@ export type TaskClockIo = {
 }
 
 const DURATION_RE = /(\d+)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?)\b/i
+/** "an hour", "a minute", "one hour" — no leading digit. */
+const WORD_DURATION_RE = /\b(an?|one)\s+(seconds?|secs?|minutes?|mins?|hours?|hrs?)\b/i
 const CLOCK_RE = /\bat\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i
+
+function matchDuration(text: string): { amount: number; unit: string; index: number; length: number } | null {
+  const numeric = DURATION_RE.exec(text)
+  if (numeric) {
+    return { amount: Number(numeric[1]), unit: numeric[2] ?? '', index: numeric.index, length: numeric[0].length }
+  }
+  const word = WORD_DURATION_RE.exec(text)
+  if (word) {
+    return { amount: 1, unit: word[2] ?? '', index: word.index, length: word[0].length }
+  }
+  return null
+}
 
 function clean(value: string | undefined): string {
   return (value ?? '').replace(/\s+/g, ' ').trim().replace(/[.,;]+$/, '')
@@ -258,15 +275,30 @@ function hour24FromClock(
   return { hour: h, minute }
 }
 
+function finalizePrompt(text: string): string {
+  // Duration/clock matches omit the preposition ("in 20 minutes", "at 5pm").
+  const value = clean(clean(text).replace(/^(?:in|for|at)\s+/i, '').replace(/\s+(?:in|for|at)$/i, ''))
+  // A leftover that is only a preposition (bare "in 20 minutes") stays unlabeled, matching main.
+  if (/^(?:in|for|at)$/i.test(value)) return ''
+  return value
+}
+
 function extractPrompt(text: string): string {
   const to = /\bto\s+(.+)$/i.exec(text)
-  if (to) return clean(to[1])
+  if (to) return finalizePrompt(to[1])
   const that = /\bthat\s+(.+)$/i.exec(text)
-  if (that) return clean(that[1])
-  return ''
+  if (that) return finalizePrompt(that[1])
+  // Trailing (or leftover) text after the duration/clock is the label, e.g. "in 20 minutes check the oven".
+  // Schedule scaffolding alone, e.g. "set a timer for 20 minutes", stays unlabeled.
+  let remainder = clean(foldApostrophes(text))
+  remainder = remainder.replace(/^(?:please\s+)?(?:set\s+(?:a\s+)?)?(?:timer|reminder)s?(?:\s+for)?\s*/i, '')
+  remainder = remainder.replace(/^(?:please\s+)?(?:remind\s+me)\s*/i, '')
+  remainder = remainder.replace(/^(?:(?:do\s+not|don'?t)\s+let\s+me\s+forget(?:\s+to)?)\s*/i, '')
+  return finalizePrompt(remainder)
 }
 
 function taskKind(text: string, clock: boolean): HabitatTaskKind {
+  if (isDontLetMeForget(text)) return 'reminder'
   if (/\bremind/i.test(text)) return 'reminder'
   if (/\btimer/i.test(text)) return 'timer'
   return clock ? 'reminder' : 'timer'
@@ -344,7 +376,7 @@ export function isRenameQuery(text: string): boolean {
 
 export function isRememberCommand(text: string): boolean {
   if (isRecallQuery(text) || isDumpQuery(text) || isForgetQuery(text)) return false
-  return /\b(remember that|remember this|note that|don'?t forget)\b/i.test(text)
+  return /\b(remember that|remember this|note that|don'?t forget)\b/i.test(foldApostrophes(text))
 }
 
 export function looksLikeSchedule(text: string): boolean {
@@ -369,8 +401,10 @@ export function looksLikeSchedule(text: string): boolean {
   }
   if (/\b((?:set\s+(?:a\s+)?)?(?:timer|reminder)|remind me)\b/i.test(text)) return true
   const trimmed = text.trim()
-  if (/^(?:please\s+)?in\s+\d+/i.test(trimmed)) return true
+  if (/^(?:please\s+)?(?:in|for)\s+/i.test(trimmed) && matchDuration(trimmed)) return true
   if (/^(?:please\s+)?(?:remind me\s+)?at\s+\d/i.test(trimmed)) return true
+  // "Don't let me forget to call mom in 30 minutes" — a reminder, not a forget command.
+  if (isDontLetMeForget(text) && (matchDuration(text) || CLOCK_RE.test(text))) return true
   return false
 }
 
@@ -439,12 +473,12 @@ export function parseSchedule(
       prompt: extractPrompt(`${before} ${after}`)
     }
   }
-  const duration = DURATION_RE.exec(text)
+  const duration = matchDuration(text)
   if (!duration) return null
-  const ms = durationMs(Number(duration[1]), duration[2] ?? '')
+  const ms = durationMs(duration.amount, duration.unit)
   if (ms === null) return null
   const before = text.slice(0, duration.index)
-  const after = text.slice(duration.index + duration[0].length)
+  const after = text.slice(duration.index + duration.length)
   return {
     kind: taskKind(text, false),
     dueAt: now + ms,
@@ -821,9 +855,7 @@ function confirmRemember(before: OperatorMemory, after: OperatorMemory): string 
 
 
 
-export function isHelpQuery(text: string): boolean {
-  return /\b(help|what can you do|commands|capabilities|what do you (?:do|offer))\b/i.test(text)
-}
+export { isHelpQuery }
 
 function memoryInventoryLine(memory: OperatorMemory): string {
   const likes = memory.likes.length
@@ -1178,6 +1210,22 @@ export function handleHabitatTurn(input: HabitatTurnInput): HabitatTurn {
       tasks: [...tasks, task],
       reply: formatConfirmLine(task, now)
     }
+  }
+
+  // Untimed "don't let me forget …": never a memory delete.
+  // If an existing remember pattern applies (e.g. "that I like tea"), save that way.
+  // Otherwise fall through to the model (handled: false).
+  if (isDontLetMeForget(text)) {
+    const next = ingestOperatorUtterance(memory, text)
+    if (memoryChanged(memory, next)) {
+      return {
+        handled: true,
+        memory: next,
+        tasks,
+        reply: confirmRemember(memory, next)
+      }
+    }
+    return { handled: false, memory, tasks, reply: '' }
   }
 
   if (isForgetQuery(text)) {

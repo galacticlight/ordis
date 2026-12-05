@@ -112,6 +112,7 @@ export function loadSettings(): AppSettings {
   }
   base.voiceInEnabled = effectiveVoiceIn(base.voiceInEnabled)
   base.voiceInWhisperModel = parseVoiceInWhisperModel(base.voiceInWhisperModel)
+  base.setupNoticeShown = base.setupNoticeShown === true
   base.agentFileRoots = normalizeRoots(base.agentFileRoots, [app.getPath('userData')])
   return base
 }

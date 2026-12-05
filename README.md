@@ -38,7 +38,7 @@ Headless CI runs `lint`, `typecheck`, `test`, and `build`. A full GUI needs a di
 
 ### Harbor (optional wider mind)
 
-1. Open **Settings** on the overlay (gear).
+1. Open **Settings**: the Settings button on the overlay, **Settings…** in the tray menu, or `Cmd+,` (`Ctrl+,` off macOS).
 2. **Grok / Harbor (xAI)** is the preset: base URL `https://api.x.ai/v1`, model `grok-4.6`.
 3. Paste your xAI API key if you want Harbor. It is written to the OS user-data file `secrets.json` via safeStorage. Overlay prefs still save without a key.
 4. LLM fetch stays in Electron main. The renderer never talks to api.x.ai. Overlay chat uses `/v1/chat/completions` with `reasoning_effort: "low"`.
