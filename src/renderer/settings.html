@@ -50,7 +50,25 @@
         <input id="captionsEnabled" type="checkbox" checked />
         Captions
       </label>
+      <label class="check"><input id="agentToolsEnabled" type="checkbox" /> Tools: let Ordis look up timers and reminders (read-only)</label>
+      <p class="hint">Shared folders (read-only; offered only to a local model, never to Harbor; none by default):</p>
+      <div id="roots"></div>
+      <div class="row"><button type="button" id="addRoot" class="ghost">Add folder…</button></div>
       <label class="check"><input id="voiceOutEnabled" type="checkbox" checked /> Steward TTS (uncheck to mute)</label>
+      <div id="voiceInSection" hidden>
+        <label class="check" id="voiceInRow">
+          <input id="voiceInEnabled" type="checkbox" /> Push-to-talk (hold Option or the mic button; on-device whisper.cpp + Silero VAD)
+        </label>
+        <label>
+          Whisper model
+          <select id="voiceInWhisperModel"></select>
+        </label>
+        <p class="hint">
+          On-device only; a missing model file fails closed (nothing is downloaded).
+          <code>base.en</code> is the default (smallest English model with acceptable command word-error on the
+          box harness — confirm on the M1). <code>tiny.en</code> uses less memory; <code>large-v3-turbo</code> is the larger option for a 64 GB machine.
+        </p>
+      </div>
       <p class="hint">Mute never clears Harbor or Operator memory. You can also say “mute yourself” or “unmute”.</p>
       <p class="hint">
         Operator: packaged Kokoro <code>am_michael</code> q8 (Apache weights) plus radio path, espeak-ng fallback. No first-run model download when extras are vendored. Voice-in stays off until

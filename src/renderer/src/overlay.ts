@@ -2,6 +2,9 @@ import './overlay.css'
 import { OrdisAvatar } from './avatar/OrdisAvatar'
 import { harborLinkCue } from '../../shared/harborCue'
 import type { CompanionStatus, PublicSettings } from '../../shared/types'
+import type { ConfirmPrompt } from '../../shared/agent/confirmBroker'
+import { confirmCaption, confirmKeyDecision } from '../../shared/agent/confirmUi'
+import { createPushToTalk } from './pushToTalk'
 
 function must<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id)
@@ -20,6 +23,7 @@ const chrome = must<HTMLDivElement>('chrome')
 const btnSettings = must<HTMLButtonElement>('btn-settings')
 const btnTuck = must<HTMLButtonElement>('btn-tuck')
 const harborCue = must<HTMLDivElement>('harbor-cue')
+const btnPtt = must<HTMLButtonElement>('btn-ptt')
 
 const scene = new OrdisAvatar(canvas, { renderPath: OrdisAvatar.resolveRenderPath() })
 let captionsEnabled = true
@@ -140,7 +144,15 @@ function setCaption(text: string): void {
 
 function applyHarborCue(settings: PublicSettings): void {
   harborCue.textContent = harborLinkCue(settings.hasApiKey)
+  ptt.setEnabled(settings.voiceInReleased && settings.voiceInEnabled)
 }
+
+const ptt = createPushToTalk(btnPtt, {
+  onListening: (active) => {
+    scene.setStatus(active ? 'listening' : 'idle')
+    if (active) setCaption('Listening, Operator…')
+  }
+})
 
 let hoverArmed = true
 let lastHitHover: boolean | null = null
@@ -194,8 +206,50 @@ document.documentElement.addEventListener('pointerleave', () => {
   hoverArmed = true
   reportHitHover(false)
 })
+// G2 confirm prompt: reuses the caption element and the existing keyboard focus; no new layout.
+let pendingConfirm: { prompt: ConfirmPrompt; shownAt: number } | null = null
+
+function answerConfirm(approved: boolean): void {
+  const current = pendingConfirm
+  if (!current) return
+  pendingConfirm = null
+  void window.ordis.respondConfirm(current.prompt.confirmId, approved)
+  setCaption(spoken)
+}
+
+window.addEventListener(
+  'keydown',
+  (event) => {
+    if (!pendingConfirm) return
+    if (event.key === 'Enter' || event.key === 'Escape') {
+      // Capture phase: keep Enter from submitting the composer while a confirmation is pending.
+      event.preventDefault()
+      event.stopPropagation()
+    }
+    const decision = confirmKeyDecision(event, pendingConfirm.shownAt, Date.now())
+    if (decision) answerConfirm(decision === 'approve')
+  },
+  true
+)
+
+window.ordis.onConfirm((prompt) => {
+  if (prompt === null) {
+    // Main resolved it (timeout, new turn, close): drop the prompt without answering.
+    if (pendingConfirm) {
+      pendingConfirm = null
+      setCaption(spoken)
+    }
+    return
+  }
+  pendingConfirm = { prompt, shownAt: Date.now() }
+  // Shown even when captions are off: an unseen prompt would only time out into a denial.
+  caption.hidden = false
+  caption.textContent = confirmCaption(prompt.summary)
+})
+
 form.addEventListener('submit', (event) => {
   event.preventDefault()
+  if (pendingConfirm) return
   const text = promptInput.value.trim()
   if (!text) {
     scene.setStatus('idle')
@@ -226,6 +280,9 @@ window.ordis.onChunk((chunk) => {
     setCaption(spoken)
   } else if (chunk.type === 'error') {
     setCaption(chunk.value)
+  } else if (chunk.type === 'status' && !pendingConfirm) {
+    // Tool status line (e.g. "tool run: list_timers"): caption only, never part of `spoken`.
+    setCaption(chunk.value)
   }
 })
 window.ordis.onStatus((status) => {
@@ -242,6 +299,10 @@ window.ordis.onInteractive((next) => {
 window.ordis.onVoice((payload) => {
   const pcm = payload.pcm instanceof Uint8Array ? payload.pcm : new Uint8Array(payload.pcm)
   enqueueVoice(payload.sampleRate, pcm, Boolean(payload.speakers))
+})
+window.ordis.onHeard((text) => {
+  spoken = ''
+  setCaption(`“${text}”`)
 })
 window.ordis.onCaptions((enabled) => {
   captionsEnabled = enabled

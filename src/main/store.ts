@@ -22,8 +22,12 @@ import {
   type OperatorMemory,
   type PublicSettings
 } from '../shared/types'
+import { localSettingsFromEnv, normalizeLocalSettings } from '../shared/llm/localEndpoint'
+import { normalizeRoots } from './fileSandbox'
 import { serializeMemoryJson } from '../shared/memory/operatorMemory'
 import { normalizeTasks, type HabitatTask } from '../shared/habitat/tasks'
+import { effectiveVoiceIn, VOICE_IN_RELEASED } from '../shared/voice/policy'
+import { parseVoiceInWhisperModel } from '../shared/voice/whisperModels'
 import type { ChatMessage } from '../shared/types'
 
 function dir(): string {
@@ -75,7 +79,8 @@ export function loadSettings(): AppSettings {
     ...DEFAULT_SETTINGS,
     apiBaseUrl: process.env.ORDIS_API_BASE_URL?.trim() || DEFAULT_SETTINGS.apiBaseUrl,
     model: process.env.ORDIS_MODEL?.trim() || DEFAULT_SETTINGS.model,
-    apiKey: (process.env.ORDIS_API_KEY ?? '').trim()
+    apiKey: (process.env.ORDIS_API_KEY ?? '').trim(),
+    ...localSettingsFromEnv(process.env, DEFAULT_SETTINGS)
   }
   try {
     if (existsSync(settingsFile())) {
@@ -86,7 +91,7 @@ export function loadSettings(): AppSettings {
       for (const [k, v] of Object.entries(disk)) {
         if (allowed.has(k)) patch[k] = v
       }
-      Object.assign(base, patch)
+      Object.assign(base, patch, normalizeLocalSettings(patch, base))
     }
     if (existsSync(secretsFile())) {
       const raw = JSON.parse(readFileSync(secretsFile(), 'utf8')) as Record<string, unknown>
@@ -105,13 +110,20 @@ export function loadSettings(): AppSettings {
   } catch {
     // keep defaults
   }
-  base.voiceInEnabled = false
+  base.voiceInEnabled = effectiveVoiceIn(base.voiceInEnabled)
+  base.voiceInWhisperModel = parseVoiceInWhisperModel(base.voiceInWhisperModel)
+  base.agentFileRoots = normalizeRoots(base.agentFileRoots, [app.getPath('userData')])
   return base
 }
 
 export function saveSettings(next: AppSettings): void {
   const packed = packSecret(next.apiKey, electronSecretBox())
-  const publicBit = { ...next, apiKey: undefined, voiceInEnabled: false }
+  const publicBit = {
+    ...next,
+    apiKey: undefined,
+    voiceInEnabled: effectiveVoiceIn(next.voiceInEnabled),
+    voiceInWhisperModel: parseVoiceInWhisperModel(next.voiceInWhisperModel)
+  }
   delete (publicBit as { apiKey?: string }).apiKey
   writeFileAtomic(settingsFile(), JSON.stringify(publicBit, null, 2))
   writeFileAtomic(secretsFile(), JSON.stringify(packed, null, 2), 0o600)
@@ -127,13 +139,22 @@ export function toPublicSettings(settings: AppSettings): PublicSettings {
     apiBaseUrl: settings.apiBaseUrl,
     model: settings.model,
     temperature: settings.temperature,
+    localEnabled: settings.localEnabled,
+    localBackend: settings.localBackend,
+    localProfile: settings.localProfile,
+    localBaseUrl: settings.localBaseUrl,
+    localModel: settings.localModel,
     alwaysOnTop: settings.alwaysOnTop,
     clickThroughIdle: settings.clickThroughIdle,
     captionsEnabled: settings.captionsEnabled,
     chatterFrequency: settings.chatterFrequency,
     voiceOutEnabled: settings.voiceOutEnabled,
-    voiceInEnabled: settings.voiceInEnabled,
-    hasApiKey: settings.apiKey.trim().length > 0
+    voiceInEnabled: effectiveVoiceIn(settings.voiceInEnabled),
+    voiceInWhisperModel: parseVoiceInWhisperModel(settings.voiceInWhisperModel),
+    voiceInReleased: VOICE_IN_RELEASED,
+    hasApiKey: settings.apiKey.trim().length > 0,
+    agentToolsEnabled: settings.agentToolsEnabled === true,
+    agentFileRoots: [...settings.agentFileRoots]
   }
 }
 
