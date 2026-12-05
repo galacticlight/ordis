@@ -100,3 +100,13 @@ export class VoiceEnvelope {
     return Math.max(0, this.endMs - nowMs)
   }
 }
+
+/**
+ * Whether a companion status should drop the scheduled voice envelope.
+ * 'idle' must not: main sends it right after queueing speech, before playback starts
+ * (src/main/index.ts). Only a new turn ('thinking') or push-to-talk ('listening') means
+ * the speech queue was cancelled. cancelSpeech() itself sends nothing to the renderer.
+ */
+export function clearsScheduledVoice(status: string): boolean {
+  return status === 'thinking' || status === 'listening'
+}

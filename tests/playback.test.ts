@@ -6,9 +6,10 @@ import { osPlaybackCandidates, playbackArgs, resolvePlaybackBin } from '../src/m
 
 const root = process.cwd()
 // Resealed for PR #14 (mercury flux). overlay.css resealed for the caption scroll / 401-clipping fix.
+// Previous #14 avatar seal: 7dffdebb0ab916706790732c2bd5c8a74666e6a3349f637bda098b13833e162c
 // Previous overlay.css seal: f2517eb5554584cd955b11fa914e95f2376da1637e210bf22caf1cf15f9334fa
 const CUBE_SEAL = {
-  avatar: '7dffdebb0ab916706790732c2bd5c8a74666e6a3349f637bda098b13833e162c',
+  avatar: 'c5ec1b5b4956f5897bff9c3d27feb6180dc6dc35eb03e8460faee97e8ff246c4',
   overlayCss: '66d99203f57a1f64742d831f41cc9417a2dfb1c05619466d90afbb472681bebe'
 }
 

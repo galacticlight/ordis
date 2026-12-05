@@ -5,6 +5,7 @@ import { SpeechQueue, type PlayHandle, type SpeechPcm } from '../src/shared/voic
 import {
   VoiceEnvelope,
   VOICE_ENVELOPE_FRAME_MS,
+  clearsScheduledVoice,
   pcm16leToFloat32,
   rmsFrames,
   sampleRms
@@ -63,6 +64,29 @@ describe('voice RMS envelope', () => {
     // The pre-fix whole-clip RMS is diluted by the silent half.
     expect(sampleRms(samples)).toBeLessThan(voiced.rms)
     expect(env.sample(2100)).toEqual({ rms: 0, active: false })
+  })
+
+
+  it("status 'idle' does not clear a scheduled voice envelope (QA F-2)", () => {
+    // QA mutated setStatus to also clear on 'idle' and all 15 tests still passed
+    // (RESULTS-merge-gate-pr14.md, F-2). Main sends 'idle' after queueing speech, so that
+    // mutation brings the original bug back. This test must fail if 'idle' clears the envelope.
+    const samples = pcm16leToFloat32(ipcBytes(sentencePcm(1, 1)))
+    const env = new VoiceEnvelope()
+    env.push(samples, RATE, 0)
+    const apply = (status: string): void => {
+      if (clearsScheduledVoice(status)) env.clear()
+    }
+    expect(clearsScheduledVoice('idle')).toBe(false)
+    expect(clearsScheduledVoice('speaking')).toBe(false)
+    expect(clearsScheduledVoice('thinking')).toBe(true)
+    expect(clearsScheduledVoice('listening')).toBe(true)
+    apply('idle')
+    apply('speaking')
+    expect(env.sample(200).active).toBe(true)
+    expect(env.sample(200).rms).toBeGreaterThan(0)
+    apply('thinking')
+    expect(env.sample(200)).toEqual({ rms: 0, active: false })
   })
 
   it('schedules a clip that arrives during playback after the current one, and clear() stops it', () => {
@@ -149,8 +173,15 @@ describe('regression: queued sentence playback drives the mercury speaking unifo
     expect(avatar).toContain('this.voice.sample(performance.now())')
     expect(avatar).toContain('speechDrive(this.status, voiceNow.active')
     expect(avatar).toContain('applyMercuryDrive(uniforms, flux, this.fluxTime)')
-    expect(avatar).toMatch(/status === 'thinking' \|\| status === 'listening'\) \{\s*this\.voice\.clear\(\)/)
+    expect(avatar).toContain('clearsScheduledVoice(status)')
+    expect(avatar).toContain('this.voice.clear()')
     expect(avatar).not.toMatch(/raymarchRippleAmp\(life, held, this\.status === 'speaking'/)
+    const setStatus = avatar.match(/setStatus\(status: CompanionStatus\): void \{[\s\S]*?\n {2}\}/)?.[0]
+    expect(setStatus).toBeTruthy()
+    expect(setStatus).toContain('clearsScheduledVoice(status)')
+    expect(setStatus).toContain('this.voice.clear()')
+    expect(setStatus).not.toMatch(/status === 'idle'/)
+
     const overlay = readFileSync(join(root, 'src/renderer/src/overlay.ts'), 'utf8')
     expect(overlay).toContain('scene.pushVoice(samples, sampleRate)')
     expect(overlay).toContain('scene.pushVoice(next.getChannelData(0), next.sampleRate)')

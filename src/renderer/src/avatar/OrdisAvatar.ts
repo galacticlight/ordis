@@ -24,7 +24,7 @@ import {
   type AvatarRenderPath,
   type ProbeRendererLike
 } from './mercuryRenderPath'
-import { VoiceEnvelope } from './voiceEnvelope'
+import { VoiceEnvelope, clearsScheduledVoice } from './voiceEnvelope'
 
 export type { AvatarRenderPath } from './mercuryRenderPath'
 
@@ -511,7 +511,7 @@ export class OrdisAvatar {
     // A new turn (thinking) or push-to-talk (listening) means main cancelled its speech queue;
     // cancelSpeech() sends nothing to the renderer, so drop the scheduled voice here. 'idle' does
     // NOT clear it: main sends 'idle' right after queueing speech, while audio is still to come.
-    if (status === 'thinking' || status === 'listening') {
+    if (clearsScheduledVoice(status)) {
       this.voice.clear()
       this.voiceAmp = 0
     }
