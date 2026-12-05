@@ -95,6 +95,15 @@ export async function* streamChatCompletion(
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
   let carry = ''
+  let yielded = 0
+
+  const handle = (line: string): string | null => {
+    const failure = parseSseError(line)
+    if (failure !== null) {
+      throw new LlmError(`Vocalizer stream failed: ${failure.slice(0, 240)}`)
+    }
+    return parseSseLine(line)
+  }
 
   while (true) {
     const { done, value } = await reader.read()
@@ -105,15 +114,47 @@ export async function* streamChatCompletion(
     const lines = carry.split('\n')
     carry = lines.pop() ?? ''
     for (const line of lines) {
-      const token = parseSseLine(line)
+      const token = handle(line)
       if (token === null) {
         continue
       }
       if (token === '[DONE]') {
+        if (yielded === 0) throw new LlmError('Vocalizer returned no text')
         return
       }
+      yielded += 1
       yield token
     }
+  }
+
+  // The stream may end without a trailing newline or [DONE]; do not drop the last event.
+  const tail = handle(carry + decoder.decode())
+  if (tail !== null && tail !== '[DONE]') {
+    yielded += 1
+    yield tail
+  }
+  if (yielded === 0) {
+    throw new LlmError('Vocalizer returned no text')
+  }
+}
+
+/** Message of an in-stream `data: {"error": ...}` event, or null when the line is not one. */
+export function parseSseError(line: string): string | null {
+  const trimmed = line.trim()
+  if (!trimmed.startsWith('data:')) {
+    return null
+  }
+  try {
+    const json = JSON.parse(trimmed.slice(5).trim()) as { error?: unknown }
+    if (json.error === undefined || json.error === null) {
+      return null
+    }
+    const err = json.error
+    if (typeof err === 'string') return err
+    const message = (err as { message?: unknown }).message
+    return typeof message === 'string' ? message : 'unknown error'
+  } catch {
+    return null
   }
 }
 
