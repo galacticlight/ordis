@@ -1,13 +1,15 @@
 # Local model path (gaps G1, G13)
 
 Ordis now tries a keyless local OpenAI-compatible server first, then Harbor (xAI, only if a key is stored), then canned offline precepts.
-Code: `src/shared/llm/chain.ts`, `src/shared/llm/localEndpoint.ts`, `src/shared/llm/localProfiles.ts`. Tests: `tests/localProvider.test.ts`.
+Code: `src/shared/llm/chain.ts`, `src/shared/llm/localEndpoint.ts`, `src/shared/llm/localProfiles.ts`. Tests: `tests/localProvider.test.ts`, `tests/chainStream.test.ts`, `tests/redirectGuard.test.ts`.
 
 ## Privacy rules (enforced in code)
 - The local tier only talks to loopback hosts (`127.0.0.1`, `localhost`, `::1`). Any other URL is refused before a request is made (`isLoopbackUrl`).
 - No Authorization header is sent to local servers.
 - Harbor is used only when a key is stored, exactly as before this change. An unlinked Ordis makes no off-machine LLM call.
 - First-token timing is written to the local console only. Nothing is reported anywhere.
+- Every model-endpoint fetch uses `redirect: 'error'` (`src/shared/llm/fetchGuard.ts`). A 3xx is never followed, so a loopback 307/302 cannot POST the conversation to a second origin.
+- **Fail closed on a local redirect:** if the local `/models` probe or the local chat POST redirects, that turn skips Harbor even when a key is stored and ends on the canned offline reply. A hostile loopback service cannot trigger cloud egress. A Harbor redirect is also refused (not followed) and the turn goes offline.
 
 ## Run a local server on the Mac (pick one)
 | Backend | Setting `localBackend` | Default URL | Source |

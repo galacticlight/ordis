@@ -1,3 +1,4 @@
+import { NO_REDIRECT } from './fetchGuard'
 export interface ChatTurn {
   role: 'system' | 'user' | 'assistant'
   content: string
@@ -89,7 +90,8 @@ export async function* streamChatCompletion(
     method: 'POST',
     headers: chatHeaders(options.apiKey),
     body: JSON.stringify(chatCompletionsBody(options)),
-    signal: options.signal
+    signal: options.signal,
+    ...NO_REDIRECT
   })
 
   if (!response.ok) {
