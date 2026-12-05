@@ -12,7 +12,7 @@ import { health, streamChatCompletion, LlmError } from '../shared/llm/provider'
 import { loadMemory, loadSettings, loadTasks, saveMemory, saveSettings, saveTasks, toPublicSettings } from './store'
 import { PlaintextKeyRefused } from '../shared/secrets'
 import { cancelTtsQueue, enqueueSynthesize, primePackagedEspeakEnv, ttsAvailable } from './tts'
-import { SpeechChunker, splitSentences } from '../shared/voice/sentences'
+import { applyLiveDelta, SpeechChunker, splitSentences } from '../shared/voice/sentences'
 import { SpeechQueue } from '../shared/voice/speechQueue'
 import { startOsPlayback } from './playback'
 import { createTaskClock, formatFireLine, handleHabitatTurn } from '../shared/habitat/tasks'
@@ -253,7 +253,7 @@ function speechGateOpen(): boolean {
 
 /**
  * Sentence-by-sentence speech (G6): each sentence is synthesized as soon as it is queued and the
- * first one starts playing immediately while later ones synthesize behind it. Order is preserved,
+ * first one starts playing immediately while later ones synthesize at most two ahead. Order is preserved,
  * already-synthesized sentences are joined so a backlog plays without player-restart gaps, and
  * cancelSpeech() stops the player and drops everything queued (barge-in hook).
  */
@@ -277,12 +277,13 @@ const speechQueue = new SpeechQueue({
   },
   onSkip: (_text, reason) => {
     if (reason === 'synth-failed') console.error('Ordis playback missed: synthesizer returned empty')
+  },
+  onError: (error) => {
+    console.error('Ordis speech queue', error)
   }
 })
-const liveChunker = new SpeechChunker()
 
 function cancelSpeech(): void {
-  liveChunker.reset()
   speechQueue.cancel()
 }
 
@@ -308,22 +309,15 @@ function speakChunks(sentences: string[]): void {
   for (const sentence of sentences) speechQueue.enqueue(sentence)
 }
 
-function speakLiveDelta(spoken: string, prefix: { value: string }): void {
-  if (spoken.length > prefix.value.length && spoken.startsWith(prefix.value)) {
-    speakChunks(liveChunker.push(spoken.slice(prefix.value.length)))
-    prefix.value = spoken
-    return
-  }
-  if (spoken !== prefix.value) {
-    cancelSpeech()
-    speakChunks(liveChunker.push(spoken))
-    prefix.value = spoken
-  }
+function speakLiveDelta(spoken: string, prefix: { value: string }, chunker: SpeechChunker): void {
+  const { sentences, reset } = applyLiveDelta(chunker, spoken, prefix)
+  if (reset) cancelSpeech()
+  speakChunks(sentences)
 }
 
-/** End of a streamed reply: speak whatever short tail the chunker was still holding. */
-function speakLiveEnd(): void {
-  speakChunks(liveChunker.flush())
+/** End of a streamed reply: speak whatever short tail this stream's chunker was still holding. */
+function speakLiveEnd(chunker: SpeechChunker): void {
+  speakChunks(chunker.flush())
 }
 
 function createOverlay(): BrowserWindow {
@@ -471,6 +465,7 @@ async function runChat(text: string): Promise<void> {
       const messages = composeMessages(memory, history.slice(0, -1), trimmed)
       const live = new LiveCaptionGuard()
       const prefix = { value: '' }
+      const chunker = new SpeechChunker()
       for await (const token of streamChatCompletion({
         apiBaseUrl: settings.apiBaseUrl,
         apiKey: settings.apiKey,
@@ -481,11 +476,11 @@ async function runChat(text: string): Promise<void> {
         signal: abort.signal
       })) {
         for (const chunk of live.push(token)) sendOverlay('ordis:chunk', chunk)
-        speakLiveDelta(live.text, prefix)
+        speakLiveDelta(live.text, prefix, chunker)
       }
       for (const chunk of live.finish()) sendOverlay('ordis:chunk', chunk)
-      speakLiveDelta(live.text, prefix)
-      speakLiveEnd()
+      speakLiveDelta(live.text, prefix, chunker)
+      speakLiveEnd(chunker)
       full = live.text
     }
   } catch (error) {

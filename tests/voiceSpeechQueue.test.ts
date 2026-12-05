@@ -13,17 +13,20 @@ interface Rig {
   plays: Array<{ tags: number[]; handle: PlayHandle; finish: () => void }>
   infos: PlayInfo[]
   skips: Array<[string, string]>
+  errors: unknown[]
   resolveSynth: (text: string, pcm: SpeechPcm | null) => void
   cancelSynthCalls: () => number
 }
 
-function rig(opts: { autoSynth?: boolean; player?: 'ok' | 'none'; lookahead?: number } = {}): Rig {
+function rig(opts: { autoSynth?: boolean; player?: 'ok' | 'none' | 'reject-once'; lookahead?: number } = {}): Rig {
   const synthCalls: string[] = []
   const pending = new Map<string, (pcm: SpeechPcm | null) => void>()
   const plays: Rig['plays'] = []
   const infos: PlayInfo[] = []
   const skips: Array<[string, string]> = []
+  const errors: unknown[] = []
   let cancelSynth = 0
+  let rejectOnce = opts.player === 'reject-once'
   const queue = new SpeechQueue({
     lookahead: opts.lookahead,
     synth: (text) => {
@@ -33,6 +36,13 @@ function rig(opts: { autoSynth?: boolean; player?: 'ok' | 'none'; lookahead?: nu
     },
     play: (pcm) => {
       if (opts.player === 'none') return null
+      if (rejectOnce) {
+        rejectOnce = false
+        const failed = Promise.reject(new Error('player failed'))
+        void failed.catch(() => undefined) // the queue must also catch; this only keeps the test runner clean
+        plays.push({ tags: [...new Set(pcm.pcm)], handle: { done: failed, stop: () => undefined }, finish: () => undefined })
+        return { done: failed, stop: () => undefined }
+      }
       let finish = (): void => undefined
       const done = new Promise<void>((resolve) => {
         finish = resolve
@@ -41,6 +51,7 @@ function rig(opts: { autoSynth?: boolean; player?: 'ok' | 'none'; lookahead?: nu
       plays.push({ tags: [...new Set(pcm.pcm)], handle, finish })
       return handle
     },
+    onError: (error) => errors.push(error),
     cancelSynth: () => {
       cancelSynth += 1
     },
@@ -53,6 +64,7 @@ function rig(opts: { autoSynth?: boolean; player?: 'ok' | 'none'; lookahead?: nu
     plays,
     infos,
     skips,
+    errors,
     resolveSynth: (text, pcm) => pending.get(text)?.(pcm),
     cancelSynthCalls: () => cancelSynth
   }
@@ -69,13 +81,14 @@ describe('SpeechQueue', () => {
     r.queue.enqueue('s2')
     r.queue.enqueue('s3')
     await tick()
-    expect(r.synthCalls).toEqual(['s1', 's2', 's3'])
+    expect(r.synthCalls).toEqual(['s1', 's2']) // default lookahead is 2; s3 waits
     expect(r.plays).toHaveLength(0)
     r.resolveSynth('s1', clip(1))
     await tick()
     expect(r.plays).toHaveLength(1)
     expect(r.plays[0]!.tags).toEqual([1])
     expect(r.infos[0]).toMatchObject({ sentences: 1, firstOfTurn: true, started: true })
+    expect(r.synthCalls).toEqual(['s1', 's2', 's3']) // s3 starts once s1 is playing
   })
 
   it('keeps order even when a later sentence finishes synthesis first', async () => {
@@ -115,15 +128,46 @@ describe('SpeechQueue', () => {
     expect(r.infos[1]!.firstOfTurn).toBe(false)
   })
 
-  it('does not run synthesis unboundedly ahead of playback', async () => {
+  it('caps in-flight synthesis at lookahead, not lookahead plus one', async () => {
     const r = rig({ autoSynth: false, lookahead: 1 })
-    for (const t of ['s1', 's2', 's3', 's4', 's5']) r.queue.enqueue(t)
+    for (const t of ['s1', 's2', 's3', 's4']) r.queue.enqueue(t)
     await tick()
-    expect(r.synthCalls).toEqual(['s1', 's2'])
+    expect(r.synthCalls).toEqual(['s1'])
     r.resolveSynth('s1', clip(1))
     await tick()
-    expect(r.synthCalls.length).toBeGreaterThan(2)
-    expect(r.synthCalls.length).toBeLessThan(5)
+    expect(r.plays).toHaveLength(1)
+    expect(r.synthCalls).toEqual(['s1', 's2']) // one sentence ahead of the one playing
+    r.resolveSynth('s2', clip(2))
+    await tick()
+    expect(r.synthCalls).toEqual(['s1', 's2']) // s2 is ready but s1 is still playing
+    r.plays[0]!.finish()
+    await tick()
+    expect(r.plays).toHaveLength(2)
+    expect(r.synthCalls).toEqual(['s1', 's2', 's3']) // s2 now playing, s3 is the one ahead
+  })
+
+  it('logs runPlayer rejections and continues with the rest of the queue', async () => {
+    const r = rig({ autoSynth: false, player: 'reject-once' })
+    r.queue.enqueue('s1')
+    r.queue.enqueue('s2')
+    await tick()
+    r.resolveSynth('s1', clip(1))
+    await tick()
+    expect(r.errors).toHaveLength(1)
+    expect(String(r.errors[0])).toMatch(/player failed/)
+    expect(r.plays).toHaveLength(1)
+    r.resolveSynth('s2', clip(2))
+    await tick()
+    expect(r.plays).toHaveLength(2)
+    expect(r.plays[1]!.tags).toEqual([2])
+    r.plays[1]!.finish()
+    await tick()
+    r.queue.enqueue('s3')
+    await tick()
+    r.resolveSynth('s3', clip(3))
+    await tick()
+    expect(r.plays.at(-1)!.tags).toEqual([3])
+    expect(r.infos.at(-1)).toMatchObject({ firstOfTurn: true })
   })
 
   it('cancel stops the player, drops queued sentences and ignores in-flight synthesis', async () => {

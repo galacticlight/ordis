@@ -193,3 +193,22 @@ export function splitSentences(text: string, opts: Partial<ChunkerOptions> = {})
   const chunker = new SpeechChunker(opts)
   return [...chunker.push(text), ...chunker.flush()]
 }
+
+/**
+ * One increment of a streamed reply. `chunker` is per-stream: two Harbor turns must not share one.
+ * Returns `reset: true` when the stream was rewritten (caller should cancel already-queued speech).
+ */
+export function applyLiveDelta(chunker: SpeechChunker, spoken: string, prefix: { value: string }): { sentences: string[]; reset: boolean } {
+  if (spoken.length > prefix.value.length && spoken.startsWith(prefix.value)) {
+    const sentences = chunker.push(spoken.slice(prefix.value.length))
+    prefix.value = spoken
+    return { sentences, reset: false }
+  }
+  if (spoken !== prefix.value) {
+    chunker.reset()
+    const sentences = chunker.push(spoken)
+    prefix.value = spoken
+    return { sentences, reset: true }
+  }
+  return { sentences: [], reset: false }
+}

@@ -37,6 +37,8 @@ export interface SpeechQueueDeps {
   cancelSynth?: () => void
   onPlay?: (info: PlayInfo) => void
   onSkip?: (text: string, reason: 'synth-failed' | 'no-player') => void
+  /** Unexpected player-loop failures (runPlayer is otherwise fire-and-forget). */
+  onError?: (error: unknown) => void
   /** Sentences allowed to be synthesized (or in synthesis) ahead of the one playing. Default 2. */
   lookahead?: number
 }
@@ -92,7 +94,7 @@ export class SpeechQueue {
     })
     this.items.push({ text: trimmed, epoch: this.epoch, started: false, settled: false, result: null, ready, markReady })
     this.pumpSynth()
-    void this.runPlayer()
+    this.kickPlayer()
   }
 
   /** Resolves when everything queued so far has finished playing (or was cancelled). */
@@ -132,7 +134,7 @@ export class SpeechQueue {
         if (!item.settled || item.result) ahead += 1
         continue
       }
-      if (ahead > this.lookahead) break
+      if (ahead >= this.lookahead) break
       this.startSynth(item)
       ahead += 1
     }
@@ -151,7 +153,20 @@ export class SpeechQueue {
       })
   }
 
+  /** Start or resume the player loop; rejections are logged and the loop can restart. */
+  private kickPlayer(): void {
+    void this.runPlayer().catch((error) => {
+      try {
+        this.deps.onError?.(error)
+      } catch {
+        // onError must not take down the queue
+      }
+      // runPlayer's finally already cleared loopEpoch and kicked a successor if work remains
+    })
+  }
+
   private async runPlayer(): Promise<void> {
+
     if (this.loopEpoch === this.epoch) return
     const mine = this.epoch
     this.loopEpoch = mine
@@ -194,12 +209,16 @@ export class SpeechQueue {
           continue
         }
         this.current = handle
-        await handle.done
+        try {
+          await handle.done
+        } catch (error) {
+          this.deps.onError?.(error)
+        }
         if (this.current === handle) this.current = null
       }
     } finally {
       if (this.loopEpoch === mine) this.loopEpoch = -1
-      if (this.epoch === mine && this.items.length > 0) void this.runPlayer()
+      if (this.epoch === mine && this.items.length > 0) this.kickPlayer()
       else if (this.epoch === mine && this.items.length === 0) this.turnOpen = false
       this.notifyIdle()
     }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { SpeechChunker, splitSentences } from '../src/shared/voice/sentences'
+import { applyLiveDelta, SpeechChunker, splitSentences } from '../src/shared/voice/sentences'
 
 describe('splitSentences', () => {
   it('splits plain sentences and merges very short fragments forward', () => {
@@ -131,5 +131,39 @@ describe('SpeechChunker (streaming)', () => {
     chunker.push('Half a sentence')
     chunker.reset()
     expect(chunker.flush()).toEqual([])
+  })
+})
+
+describe('applyLiveDelta (per-stream chunker)', () => {
+  it('keeps two streams isolated so a shared chunker is not required', () => {
+    const a = new SpeechChunker()
+    const b = new SpeechChunker()
+    const pa = { value: '' }
+    const pb = { value: '' }
+    expect(applyLiveDelta(a, 'Hello the', pa)).toEqual({ sentences: [], reset: false })
+    expect(applyLiveDelta(b, 'Dr. ', pb)).toEqual({ sentences: [], reset: false })
+    expect(applyLiveDelta(a, 'Hello there, Operator. ', pa).sentences).toEqual(['Hello there, Operator.'])
+    // stream B still holds its own abbreviation, not stream A's leftover "Hello the"
+    expect(applyLiveDelta(b, 'Dr. Smith arrived at noon today. ', pb).sentences).toEqual([
+      'Dr. Smith arrived at noon today.'
+    ])
+    expect(applyLiveDelta(a, 'Hello there, Operator. The foundry is quiet.', pa).sentences).toEqual([])
+    expect(a.flush()).toEqual(['The foundry is quiet.'])
+    expect(b.flush()).toEqual([])
+  })
+
+  it('resets the given chunker when the stream is rewritten, without touching another stream', () => {
+    const a = new SpeechChunker()
+    const b = new SpeechChunker()
+    const pa = { value: '' }
+    const pb = { value: '' }
+    applyLiveDelta(a, 'Half a sentence', pa)
+    applyLiveDelta(b, 'Please ask Dr. ', pb)
+    const rewritten = applyLiveDelta(a, 'Wonderful. Operator, the foundry is quiet. ', pa)
+    expect(rewritten.reset).toBe(true)
+    expect(rewritten.sentences).toEqual(['Wonderful. Operator, the foundry is quiet.'])
+    expect(applyLiveDelta(b, 'Please ask Dr. Smith about the results today. ', pb).sentences).toEqual([
+      'Please ask Dr. Smith about the results today.'
+    ])
   })
 })
