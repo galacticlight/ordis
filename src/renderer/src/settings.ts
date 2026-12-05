@@ -19,6 +19,45 @@ const saveBtn = document.getElementById('save') as HTMLButtonElement
 const testBtn = document.getElementById('test') as HTMLButtonElement
 const clearKeyBtn = document.getElementById('clearKey') as HTMLButtonElement
 const clearHistoryBtn = document.getElementById('clearHistory') as HTMLButtonElement
+const proposalsList = document.getElementById('proposals') as HTMLUListElement
+const proposalsEmpty = document.getElementById('proposals-empty') as HTMLParagraphElement
+
+type Proposal = Awaited<ReturnType<typeof window.ordis.listProposals>>[number]
+
+function proposalLabel(p: Proposal): string {
+  if (p.kind === 'like') return `Likes ${p.text}`
+  if (p.kind === 'dislike') return `Dislikes ${p.text}`
+  if (p.kind === 'fact') return `${p.key}: ${p.text}`
+  return p.text
+}
+
+function renderProposals(list: Proposal[]): void {
+  proposalsList.replaceChildren(
+    ...list.map((p) => {
+      const li = document.createElement('li')
+      const label = document.createElement('span')
+      label.textContent = proposalLabel(p)
+      const log = document.createElement('button')
+      log.type = 'button'
+      log.textContent = 'Log'
+      log.addEventListener('click', async () => renderProposals(await window.ordis.confirmProposal(p.id)))
+      const discard = document.createElement('button')
+      discard.type = 'button'
+      discard.className = 'ghost'
+      discard.textContent = 'Discard'
+      discard.addEventListener('click', async () => renderProposals(await window.ordis.rejectProposal(p.id)))
+      li.append(label, log, discard)
+      return li
+    })
+  )
+  proposalsEmpty.hidden = list.length > 0
+}
+
+async function refreshProposals(): Promise<void> {
+  renderProposals(await window.ordis.listProposals())
+}
+
+window.addEventListener('focus', () => void refreshProposals())
 
 function describeKey(settings: PublicSettings): string {
   return harborLinkCue(settings.hasApiKey)
@@ -126,3 +165,4 @@ testBtn.addEventListener('click', async () => {
 })
 
 void load()
+void refreshProposals()

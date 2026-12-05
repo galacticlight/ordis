@@ -122,7 +122,9 @@ describe('durable Operator memory across relaunch', () => {
     expect(store).toContain('parseMemoryJson')
     expect(store).toContain('memory.json')
     expect(main).toMatch(/memory = habitat\.memory\s*\n\s*saveMemory\(memory\)/)
-    expect(main).toMatch(/memory = ingestOperatorUtterance\(memory, trimmed\)\s*\n\s*saveMemory\(memory\)/)
+    // G9 phase 2: implicit statements on the live path become pending proposals (saved only on confirm).
+    expect(main).toMatch(/proposalsFromUtterance\(memory, trimmed, Date\.now\(\), newProposalId\)/)
+    expect(main).toMatch(/memory = proposalTurn\.memory\s*\n\s*saveMemory\(memory\)/)
     expect(main).toContain('memory = loadMemory()')
     expect(main).not.toMatch(/localStorage/)
   })

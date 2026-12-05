@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import { writeFileAtomic } from './atomicWrite'
 import { readOrQuarantine } from './quarantineCorrupt'
 import { clearHistoryFile, loadHistoryFile, saveHistoryFile } from './historyStore'
+import { loadProposalsFile, saveProposalsFile } from './proposalsStore'
+import type { MemoryProposal } from '../shared/memory/proposals'
 import {
   DEFAULT_SETTINGS,
   type AppSettings,
@@ -35,6 +37,10 @@ function memoryFile(): string {
 
 function tasksFile(): string {
   return join(dir(), 'tasks.json')
+}
+
+function proposalsFile(): string {
+  return join(dir(), 'proposals.json')
 }
 
 function historyFile(): string {
@@ -158,4 +164,12 @@ export function saveHistory(history: readonly ChatMessage[]): void {
 
 export function clearHistory(): void {
   clearHistoryFile(historyFile())
+}
+
+export function loadProposals(): MemoryProposal[] {
+  return loadProposalsFile(proposalsFile())
+}
+
+export function saveProposals(pending: readonly MemoryProposal[]): void {
+  saveProposalsFile(proposalsFile(), pending)
 }
