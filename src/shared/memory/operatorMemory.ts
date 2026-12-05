@@ -107,8 +107,14 @@ function matchesForgetNeedle(value: string, needle: string): boolean {
   return hay.includes(n) || n.includes(hay)
 }
 
+/** "Don't let me forget …" is a reminder/remember phrasing, not a memory-forget command. */
+export function isDontLetMeForget(text: string): boolean {
+  return /\b(?:do\s+not|don'?t)\s+let\s+me\s+forget\b/i.test(text)
+}
+
 export function isForgetQuery(text: string): boolean {
   if (/\bdon'?t forget\b/i.test(text)) return false
+  if (isDontLetMeForget(text)) return false
   return /\b(?:forget(?:\s+that)?|don'?t\s+remember|clear\s+(?:the\s+)?(?:note|memory|fact)(?:\s+about)?)\b/i.test(
     text
   )

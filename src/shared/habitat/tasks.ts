@@ -3,6 +3,7 @@ import {
   forgetFromUtterance,
   forgetReply,
   ingestOperatorUtterance,
+  isDontLetMeForget,
   isForgetQuery,
   isRecallQuery,
   memoryChanged,
@@ -256,15 +257,27 @@ function hour24FromClock(
   return { hour: h, minute }
 }
 
+function finalizePrompt(text: string): string {
+  // Duration/clock matches omit the preposition ("in 20 minutes", "at 5pm").
+  return clean(clean(text).replace(/^(?:in|for|at)\s+/i, '').replace(/\s+(?:in|for|at)$/i, ''))
+}
+
 function extractPrompt(text: string): string {
   const to = /\bto\s+(.+)$/i.exec(text)
-  if (to) return clean(to[1])
+  if (to) return finalizePrompt(to[1])
   const that = /\bthat\s+(.+)$/i.exec(text)
-  if (that) return clean(that[1])
-  return ''
+  if (that) return finalizePrompt(that[1])
+  // Trailing (or leftover) text after the duration/clock is the label, e.g. "in 20 minutes check the oven".
+  // Schedule scaffolding alone, e.g. "set a timer for 20 minutes", stays unlabeled.
+  let remainder = clean(text)
+  remainder = remainder.replace(/^(?:please\s+)?(?:set\s+(?:a\s+)?)?(?:timer|reminder)s?(?:\s+for)?\s*/i, '')
+  remainder = remainder.replace(/^(?:please\s+)?(?:remind\s+me)\s*/i, '')
+  remainder = remainder.replace(/^(?:(?:do\s+not|don'?t)\s+let\s+me\s+forget(?:\s+to)?)\s*/i, '')
+  return finalizePrompt(remainder)
 }
 
 function taskKind(text: string, clock: boolean): HabitatTaskKind {
+  if (isDontLetMeForget(text)) return 'reminder'
   if (/\bremind/i.test(text)) return 'reminder'
   if (/\btimer/i.test(text)) return 'timer'
   return clock ? 'reminder' : 'timer'
@@ -369,6 +382,8 @@ export function looksLikeSchedule(text: string): boolean {
   const trimmed = text.trim()
   if (/^(?:please\s+)?in\s+\d+/i.test(trimmed)) return true
   if (/^(?:please\s+)?(?:remind me\s+)?at\s+\d/i.test(trimmed)) return true
+  // "Don't let me forget to call mom in 30 minutes" — a reminder, not a forget command.
+  if (isDontLetMeForget(text) && (DURATION_RE.test(text) || CLOCK_RE.test(text))) return true
   return false
 }
 

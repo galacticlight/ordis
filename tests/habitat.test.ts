@@ -1015,6 +1015,115 @@ describe('timer fire path', () => {
   })
 })
 
+
+describe("regex router: don't let me forget is a reminder, not a memory forget", () => {
+  it('schedules "don\'t let me forget to call mom in 30 minutes" as a reminder', () => {
+    const memory = createMemory({ likes: ['tea'], facts: { birthday: 'March 1' } })
+    const turn = handleHabitatTurn({
+      text: "don't let me forget to call mom in 30 minutes",
+      memory,
+      tasks: [],
+      now: 0,
+      id: () => 'r1'
+    })
+    expect(turn.handled).toBe(true)
+    expect(turn.tasks).toHaveLength(1)
+    expect(turn.tasks[0]?.kind).toBe('reminder')
+    expect(turn.tasks[0]?.prompt).toBe('call mom')
+    expect(turn.tasks[0]?.dueAt).toBe(30 * 60_000)
+    expect(turn.memory.likes).toContain('tea')
+    expect(turn.memory.facts.birthday).toBe('March 1')
+    expect(turn.reply.toLowerCase()).toMatch(/reminder/)
+  })
+
+  it('accepts "do not let me forget" with a duration', () => {
+    const turn = handleHabitatTurn({
+      text: 'do not let me forget to call mom in 30 minutes',
+      memory: createMemory(),
+      tasks: [],
+      now: 0,
+      id: () => 'r2'
+    })
+    expect(turn.handled).toBe(true)
+    expect(turn.tasks[0]?.kind).toBe('reminder')
+    expect(turn.tasks[0]?.prompt).toBe('call mom')
+    expect(turn.tasks[0]?.dueAt).toBe(30 * 60_000)
+  })
+
+  it('accepts "don\'t let me forget X at 5pm" as a clock reminder', () => {
+    const now = Date.parse('2026-08-29T02:35:00.000Z')
+    const due = nextClockDue(17, 0, now)
+    const turn = handleHabitatTurn({
+      text: "don't let me forget to call mom at 5pm",
+      memory: createMemory(),
+      tasks: [],
+      now,
+      id: () => 'r3'
+    })
+    expect(turn.handled).toBe(true)
+    expect(turn.tasks[0]?.kind).toBe('reminder')
+    expect(turn.tasks[0]?.prompt).toBe('call mom')
+    expect(turn.tasks[0]?.dueAt).toBe(due)
+  })
+
+  it('still forgets "forget that I like tea"', () => {
+    const memory = ingestOperatorUtterance(createMemory(), 'remember that I like tea')
+    expect(memory.likes).toContain('tea')
+    const turn = handleHabitatTurn({
+      text: 'forget that I like tea',
+      memory,
+      tasks: [],
+      now: 0
+    })
+    expect(turn.handled).toBe(true)
+    expect(turn.tasks).toEqual([])
+    expect(turn.memory.likes).not.toContain('tea')
+    expect(turn.reply.toLowerCase()).toMatch(/forgotten|released|clear/)
+  })
+
+  it('still forgets "forget my birthday"', () => {
+    const memory = createMemory({ facts: { birthday: 'March 1' } })
+    const turn = handleHabitatTurn({
+      text: 'forget my birthday',
+      memory,
+      tasks: [],
+      now: 0
+    })
+    expect(turn.handled).toBe(true)
+    expect(turn.tasks).toEqual([])
+    expect(turn.memory.facts.birthday).toBeUndefined()
+    expect(turn.reply.toLowerCase()).toMatch(/forgotten|released|clear/)
+  })
+})
+
+describe('regex router: trailing text labels a timer', () => {
+  it('uses "check the oven" as the label for "in 20 minutes check the oven"', () => {
+    const turn = handleHabitatTurn({
+      text: 'in 20 minutes check the oven',
+      memory: createMemory(),
+      tasks: [],
+      now: 0,
+      id: () => 't1'
+    })
+    expect(turn.handled).toBe(true)
+    expect(turn.tasks).toHaveLength(1)
+    expect(turn.tasks[0]?.kind).toBe('timer')
+    expect(turn.tasks[0]?.prompt).toBe('check the oven')
+    expect(turn.tasks[0]?.dueAt).toBe(20 * 60_000)
+  })
+
+  it('leaves "set a timer for 20 minutes" unlabeled, as before', () => {
+    const parsed = parseSchedule('set a timer for 20 minutes', 0)
+    expect(parsed).not.toBeNull()
+    expect(parsed?.kind).toBe('timer')
+    expect(parsed?.prompt).toBe('')
+    expect(parsed?.dueAt).toBe(20 * 60_000)
+    const bare = parseSchedule('set a timer for 90 seconds', 0)
+    expect(bare?.prompt).toBe('')
+    expect(bare?.dueAt).toBe(90_000)
+  })
+})
+
 describe('due reminder playback gate', () => {
   it('wakes and focuses before speak, and refuses click-through speech', () => {
     expect(playbackAllowed({ interactive: false, clickThrough: true })).toBe(false)
