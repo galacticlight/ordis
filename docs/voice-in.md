@@ -74,8 +74,42 @@ npm run voice:latency -- --fixtures <dir> --out <dir>/results --whisper-model ba
 # Non-representative smoke run without a mic (Kokoro-generated utterances):
 npm run voice:synthetic-fixtures -- --out /tmp/vf --dtype q8
 npm run voice:latency -- --fixtures /tmp/vf
+
+# Paired whole-reply vs sentence-by-sentence TTS on the same transcripts (alternating order):
+npm run voice:latency -- --fixtures <dir> --whisper-model base.en --tts-mode both [--baseline <earlier latency.json>]
 ```
 
 The report labels itself NON-REPRESENTATIVE unless `source` is `m1-recorded` and it runs on darwin-arm64.
 The reply is the local path (canonical -> habitat -> offline precepts); Harbor is excluded (network).
 `afplay` start-up after the PCM is ready is not included.
+
+## Sentence-by-sentence speech (typed and voice replies)
+
+Every spoken reply, typed or voice, goes through one path in `src/main/index.ts`:
+
+1. `splitSentences()` / `SpeechChunker` (`src/shared/voice/sentences.ts`) cut the reply into sentences. Streamed Harbor
+   replies are fed incrementally from the existing `LiveCaptionGuard` output and flushed when the stream ends; non-streamed
+   replies (canned, habitat, offline, reminders, greeting) are split whole. The splitter is biased to merge: decimals
+   (`3.5`, `v1.2.3`), titles and dotted abbreviations (`Dr.`, `e.g.`, `U.S.`, `No. 5`), initials, ellipses and list markers
+   never end a sentence; `etc.`/`p.m.`/`Inc.` end one only before a capital; fragments under 18 characters merge into the
+   next sentence; a run with no boundary is cut at a clause mark past 200 characters, or a word past 300.
+2. `SpeechQueue` (`src/shared/voice/speechQueue.ts`) starts synthesizing immediately (up to 3 sentences ahead of playback),
+   plays sentence 1 as soon as its PCM is ready, and keeps order. Sentences already synthesized when the player frees up
+   are joined into one buffer, so a backlog plays without player-restart gaps. A gap only occurs when synthesis is slower
+   than playback (the harness reports it as `gap_total_ms`).
+3. `cancelSpeech()` kills the running player (`startOsPlayback()` now returns a `{ done, stop }` handle), drops everything
+   queued and invalidates in-flight synthesis. It is called wherever the old code cancelled the TTS queue, and is the
+   hook for barge-in.
+4. Each sentence still goes through `synthesizeRadio`, so the espeak-ng fallback applies per sentence. If no native
+   player exists the renderer plays the buffer as before (renderer-side buffers are not cancellable yet).
+5. `voiceIn.noteAudioStarted()` is still called when audio starts; the end-of-speech to first-audio mark is unchanged
+   and now closes at the first sentence instead of the whole reply.
+6. Per-sentence timings can be logged with `ORDIS_SPEECH_DEBUG=1` (off by default). Each line is an index and
+   millisecond counts only — never the sentence text — so an M1 run can tell pipeline delay (`synth_ms`, `gap_ms`
+   waiting for the next sentence) apart from hardware contention (a small `gap_ms` but an audible pause).
+   Example: `[speech] sentence=2 synth_ms=842 audio_ms=2100 gap_ms=35`
+
+Box measurement, **non-M1** (Intel Xeon x64, 8 cores, synthetic fixtures, load average 5-10, simulated player; harness
+`--tts-mode both`, same transcripts, 20 utterances, base.en): end-of-speech to first audio median 4323 -> 3470 ms (p90
+9297 -> 5231); TTS stage to first audio median 2924 -> 2014 ms (p90 5986 -> 3001). 7 of 20 replies are a single sentence and
+do not change. Real numbers need the M1 and recorded audio.

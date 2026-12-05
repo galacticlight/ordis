@@ -45,6 +45,9 @@ import { isSenderWindow } from './ipcSender'
 import { capHistory } from '../shared/memory/chatHistory'
 import { PlaintextKeyRefused } from '../shared/secrets'
 import { cancelTtsQueue, enqueueSynthesize, primePackagedEspeakEnv, ttsAvailable } from './tts'
+import { applyLiveDelta, SpeechChunker, splitSentences } from '../shared/voice/sentences'
+import { SpeechQueue } from '../shared/voice/speechQueue'
+import { logSpeechDebug } from '../shared/voice/speechDebug'
 import { startOsPlayback } from './playback'
 import { createTaskClock, formatFireLine, handleHabitatTurn } from '../shared/habitat/tasks'
 import { answerClockQuery } from '../shared/habitat/clockQuery'
@@ -126,7 +129,7 @@ const habitatClock = createTaskClock({
   clearTimeout: (id) => clearTimeout(id as ReturnType<typeof setTimeout>),
   persist: (next) => saveTasks(next),
   onFire: (task) => {
-    cancelTtsQueue()
+    cancelSpeech()
     setInteractive(true, { skipGreeting: true })
     captionAndSpeak(formatFireLine(task))
   }
@@ -323,6 +326,55 @@ function persist(): void {
   saveHistory(history)
 }
 
+function speechGateOpen(): boolean {
+  if (!interactive) {
+    console.error('Ordis playback missed: overlay is click-through')
+    return false
+  }
+  if (!canSpeak(voiceGate) || !settings.voiceOutEnabled || !ttsAvailable()) {
+    if (!canSpeak(voiceGate)) console.error('Ordis playback missed: voice gated')
+    return false
+  }
+  return true
+}
+
+/**
+ * Sentence-by-sentence speech (G6): each sentence is synthesized as soon as it is queued and the
+ * first one starts playing immediately while later ones synthesize at most two ahead. Order is preserved,
+ * already-synthesized sentences are joined so a backlog plays without player-restart gaps, and
+ * cancelSpeech() stops the player and drops everything queued (barge-in hook).
+ */
+const speechQueue = new SpeechQueue({
+  synth: (sentence) => enqueueSynthesize(sentence),
+  cancelSynth: cancelTtsQueue,
+  play: (clip) => {
+    if (!interactive) {
+      console.error('Ordis playback missed: overlay is click-through')
+      return { done: Promise.resolve(), stop: () => undefined }
+    }
+    // startOsPlayback returns null when no afplay/paplay/aplay exists; the renderer then plays it.
+    return startOsPlayback(clip.pcm, clip.sampleRate, app.getPath('userData'))
+  },
+  onPlay: ({ pcm, started }) => {
+    if (!interactive) return
+    if (!started) console.error('Ordis playback missed: native player unavailable')
+    else voiceIn.noteAudioStarted()
+    const bytes = Buffer.from(pcm.pcm.buffer, pcm.pcm.byteOffset, pcm.pcm.byteLength)
+    sendOverlay('ordis:voice', { sampleRate: pcm.sampleRate, pcm: bytes, speakers: started })
+  },
+  onSkip: (_text, reason) => {
+    if (reason === 'synth-failed') console.error('Ordis playback missed: synthesizer returned empty')
+  },
+  onError: (error) => {
+    console.error('Ordis speech queue', error)
+  },
+  onTiming: (timing) => logSpeechDebug(timing)
+})
+
+function cancelSpeech(): void {
+  speechQueue.cancel()
+}
+
 function speak(text: string): void {
   if (!interactive) {
     console.error('Ordis playback missed: overlay is click-through')
@@ -337,34 +389,23 @@ function speak(text: string): void {
     sendOverlay('ordis:status', 'idle')
     return
   }
-  void enqueueSynthesize(trimmed).then((result) => {
-    if (!result) {
-      console.error('Ordis playback missed: synthesizer returned empty')
-      return
-    }
-    if (!interactive) {
-      console.error('Ordis playback missed: overlay is click-through')
-      return
-    }
-    const pcm = Buffer.from(result.pcm.buffer, result.pcm.byteOffset, result.pcm.byteLength)
-    const speakers = startOsPlayback(result.pcm, result.sampleRate, app.getPath('userData'))
-    if (!speakers) console.error('Ordis playback missed: native player unavailable')
-    else voiceIn.noteAudioStarted()
-    sendOverlay('ordis:voice', { sampleRate: result.sampleRate, pcm, speakers })
-  })
+  for (const sentence of splitSentences(trimmed)) speechQueue.enqueue(sentence)
 }
 
-function speakLiveDelta(spoken: string, prefix: { value: string }): void {
-  if (spoken.length > prefix.value.length && spoken.startsWith(prefix.value)) {
-    speak(spoken.slice(prefix.value.length))
-    prefix.value = spoken
-    return
-  }
-  if (spoken !== prefix.value) {
-    cancelTtsQueue()
-    speak(spoken)
-    prefix.value = spoken
-  }
+function speakChunks(sentences: string[]): void {
+  if (sentences.length === 0 || !speechGateOpen()) return
+  for (const sentence of sentences) speechQueue.enqueue(sentence)
+}
+
+function speakLiveDelta(spoken: string, prefix: { value: string }, chunker: SpeechChunker): void {
+  const { sentences, reset } = applyLiveDelta(chunker, spoken, prefix)
+  if (reset) cancelSpeech()
+  speakChunks(sentences)
+}
+
+/** End of a streamed reply: speak whatever short tail this stream's chunker was still holding. */
+function speakLiveEnd(chunker: SpeechChunker): void {
+  speakChunks(chunker.flush())
 }
 
 function createOverlay(): BrowserWindow {
@@ -454,7 +495,7 @@ async function runChat(text: string): Promise<void> {
   abort?.abort()
   abort = new AbortController()
   confirmBroker.denyAll()
-  cancelTtsQueue()
+  cancelSpeech()
   sendOverlay('ordis:status', 'thinking')
   const canned = canonicalReply(trimmed)
   if (canned) {
@@ -516,7 +557,7 @@ async function runChat(text: string): Promise<void> {
     if (typeof habitat.voiceOutEnabled === 'boolean' && habitat.voiceOutEnabled !== settings.voiceOutEnabled) {
       settings = { ...settings, voiceOutEnabled: habitat.voiceOutEnabled }
       saveSettings(settings)
-      if (!settings.voiceOutEnabled) cancelTtsQueue()
+      if (!settings.voiceOutEnabled) cancelSpeech()
       sendOverlay('ordis:settings', toPublicSettings(settings))
     }
     if (habitat.clearHistory) clearConversationHistory()
@@ -547,6 +588,7 @@ async function runChat(text: string): Promise<void> {
     const messages = composeMessages(memory, history.slice(0, -1), trimmed)
     const live = new LiveCaptionGuard()
     const prefix = { value: '' }
+    const chunker = new SpeechChunker()
     let tier: ProviderTier | null = null
     let harborFault: string | null = null
     const chainConfig = {
@@ -593,7 +635,7 @@ async function runChat(text: string): Promise<void> {
         onChainEvent,
         onText: (text) => {
           for (const chunk of live.push(text)) sendOverlay('ordis:chunk', chunk)
-          speakLiveDelta(live.text, prefix)
+          speakLiveDelta(live.text, prefix, chunker)
         },
         onToolStatus: (line) => sendOverlay('ordis:chunk', { type: 'status', value: line })
       })
@@ -605,7 +647,7 @@ async function runChat(text: string): Promise<void> {
         }
         if (event.type !== 'token') continue // tool_calls belong to an injected tools stream, not the plain caption path
         for (const chunk of live.push(event.value)) sendOverlay('ordis:chunk', chunk)
-        speakLiveDelta(live.text, prefix)
+        speakLiveDelta(live.text, prefix, chunker)
       }
     }
     if (tier === 'offline') {
@@ -617,7 +659,8 @@ async function runChat(text: string): Promise<void> {
       )
     } else {
       for (const chunk of live.finish()) sendOverlay('ordis:chunk', chunk)
-      speakLiveDelta(live.text, prefix)
+      speakLiveDelta(live.text, prefix, chunker)
+      speakLiveEnd(chunker)
       full = live.text
     }
   } catch (error) {
@@ -683,7 +726,7 @@ function registerIpc(): void {
     }
     overlay?.setAlwaysOnTop(settings.alwaysOnTop, 'screen-saver')
     setInteractive(interactive)
-    if (!settings.voiceOutEnabled) cancelTtsQueue()
+    if (!settings.voiceOutEnabled) cancelSpeech()
     sendOverlay('ordis:settings', toPublicSettings(settings))
     sendOverlay('ordis:captions', settings.captionsEnabled)
     return toPublicSettings(settings)
@@ -792,7 +835,7 @@ function registerIpc(): void {
         if (!granted) return false
       }
     }
-    cancelTtsQueue()
+    cancelSpeech()
     return voiceIn.start()
   })
   ipcMain.on('voice:ptt-chunk', (e, chunk: unknown) => {

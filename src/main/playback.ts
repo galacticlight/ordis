@@ -45,17 +45,28 @@ export function resolvePlaybackBin(
   return null
 }
 
-let chain: Promise<void> = Promise.resolve()
+/** Timeout scales with the clip: a joined multi-sentence buffer can be far longer than one sentence. */
+export function playbackTimeoutMs(samples: number, sampleRate: number): number {
+  const seconds = sampleRate > 0 ? samples / sampleRate : 0
+  return Math.max(SPAWN_TIMEOUT_MS, Math.ceil(seconds * 1000) + 10_000)
+}
 
-function runPlayer(bin: string, file: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    let child
+function runPlayer(
+  bin: string,
+  file: string,
+  timeoutMs: number
+): { promise: Promise<void>; stop: () => void; stopped: () => boolean } {
+  let child: ReturnType<typeof spawn> | null = null
+  let stoppedFlag = false
+  let finishNow: () => void = () => undefined
+  const promise = new Promise<void>((resolve, reject) => {
     try {
       child = spawn(bin, playbackArgs(bin, file), { stdio: ['ignore', 'ignore', 'pipe'] })
     } catch (error) {
       reject(error)
       return
     }
+    const proc = child
     let settled = false
     const finish = (error?: Error): void => {
       if (settled) return
@@ -64,58 +75,80 @@ function runPlayer(bin: string, file: string): Promise<void> {
       if (error) reject(error)
       else resolve()
     }
+    finishNow = () => finish()
     const timer = setTimeout(() => {
       try {
-        child.kill('SIGKILL')
+        proc.kill('SIGKILL')
       } catch {
         // hang kill is best-effort
       }
       finish(new Error(`Ordis playback ${bin} timed out`))
-    }, SPAWN_TIMEOUT_MS)
-    child.stderr?.resume()
-    child.on('error', (error) => finish(error instanceof Error ? error : new Error(String(error))))
-    child.on('close', (code) => {
-      if (code !== 0) {
-        finish(new Error(`Ordis playback ${bin} exited ${code}`))
+    }, timeoutMs)
+    proc.stderr?.resume()
+    proc.on('error', (error) => finish(error instanceof Error ? error : new Error(String(error))))
+    proc.on('close', (code) => {
+      if (stoppedFlag || code === 0) {
+        finish()
         return
       }
-      finish()
+      finish(new Error(`Ordis playback ${bin} exited ${code}`))
     })
   })
+  return {
+    promise,
+    stopped: () => stoppedFlag,
+    stop: () => {
+      if (stoppedFlag) return
+      stoppedFlag = true
+      try {
+        child?.kill('SIGKILL')
+      } catch {
+        // already gone
+      }
+      finishNow()
+    }
+  }
+}
+
+export interface OsPlayback {
+  /** Resolves when the player exits, is stopped, or fails (failures are logged, never thrown). */
+  done: Promise<void>
+  /** Kill the player now (barge-in / cancel). Safe to call twice. */
+  stop: () => void
 }
 
 /**
- * Queue OS-level playback that does not depend on renderer Autoplay.
- * Returns true if a player was found and a wav was queued.
+ * Start OS-level playback now (no internal chain: the speech queue orders clips) that does not
+ * depend on renderer Autoplay. Returns null if no player was found or the wav could not be written.
  */
-export function startOsPlayback(pcm: Int16Array, sampleRate: number, userData?: string): boolean {
+export function startOsPlayback(pcm: Int16Array, sampleRate: number, userData?: string): OsPlayback | null {
   const bin = resolvePlaybackBin()
   if (!bin) {
     console.error('Ordis playback: no afplay/paplay/aplay found; main-process speakers silent')
-    return false
+    return null
   }
   if (pcm.length === 0 || sampleRate < 1) {
     console.error('Ordis playback: empty PCM, skipping')
-    return false
+    return null
   }
   const dir = playbackWavDir(userData)
   try {
     mkdirSync(dir, { recursive: true })
   } catch (error) {
     console.error('Ordis playback: could not create wav dir', error)
-    return false
+    return null
   }
   const file = join(dir, `ordis-${Date.now()}-${Math.random().toString(16).slice(2, 10)}.wav`)
   try {
     writeFileSync(file, writePcm16Wav(pcm, sampleRate))
   } catch (error) {
     console.error('Ordis playback: could not write wav', error)
-    return false
+    return null
   }
-  chain = chain
-    .then(() => runPlayer(bin, file))
+  const run = runPlayer(bin, file, playbackTimeoutMs(pcm.length, sampleRate))
+  const done = run.promise
     .catch((error) => {
-      console.error('Ordis playback failed', error)
+      if (!run.stopped()) console.error('Ordis playback failed', error)
     })
     .finally(() => {
       try {
@@ -124,5 +157,5 @@ export function startOsPlayback(pcm: Int16Array, sampleRate: number, userData?: 
         // leftover wav is non-fatal
       }
     })
-  return true
+  return { done, stop: run.stop }
 }
