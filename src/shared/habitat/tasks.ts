@@ -1196,6 +1196,8 @@ export function handleHabitatTurn(input: HabitatTurnInput): HabitatTurn {
 export function createTaskClock(io: TaskClockIo): {
   restore: (tasks: HabitatTask[]) => void
   replace: (tasks: HabitatTask[]) => void
+  /** Re-check wall-clock due times, e.g. after system sleep paused the timer clock. */
+  resync: () => void
   snapshot: () => HabitatTask[]
   stop: () => void
 } {
@@ -1230,6 +1232,25 @@ export function createTaskClock(io: TaskClockIo): {
     handles.set(task.id, handle)
   }
 
+  function restore(next: HabitatTask[]): void {
+    const now = io.now()
+    const normalized = normalizeTasks(next)
+    const due: HabitatTask[] = []
+    const pending: HabitatTask[] = []
+    for (const task of normalized) {
+      if (task.dueAt <= now) {
+        due.push(task)
+        if (task.recurrence) {
+          pending.push(advanceRecurringTask(task, Math.max(now, task.dueAt)))
+        }
+      } else {
+        pending.push(task)
+      }
+    }
+    replace(pending.slice(0, MAX_PENDING_TASKS))
+    for (const task of due) io.onFire(task)
+  }
+
   function replace(next: HabitatTask[]): void {
     for (const id of [...handles.keys()]) disarm(id)
     tasks = next.slice(0, MAX_PENDING_TASKS)
@@ -1238,25 +1259,9 @@ export function createTaskClock(io: TaskClockIo): {
   }
 
   return {
-    restore(next: HabitatTask[]): void {
-      const now = io.now()
-      const normalized = normalizeTasks(next)
-      const due: HabitatTask[] = []
-      const pending: HabitatTask[] = []
-      for (const task of normalized) {
-        if (task.dueAt <= now) {
-          due.push(task)
-          if (task.recurrence) {
-            pending.push(advanceRecurringTask(task, Math.max(now, task.dueAt)))
-          }
-        } else {
-          pending.push(task)
-        }
-      }
-      replace(pending.slice(0, MAX_PENDING_TASKS))
-      for (const task of due) io.onFire(task)
-    },
+    restore,
     replace,
+    resync: () => restore(tasks),
     snapshot: () => [...tasks],
     stop(): void {
       for (const id of [...handles.keys()]) disarm(id)

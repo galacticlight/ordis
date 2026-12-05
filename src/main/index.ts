@@ -1,4 +1,4 @@
-import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeImage, session, Tray, screen, shell, type NativeImage, type Session } from 'electron'
+import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeImage, powerMonitor, session, Tray, screen, shell, type NativeImage, type Session } from 'electron'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -516,6 +516,8 @@ if (!gotLock) {
     )
     tray.on('click', () => setInteractive(!interactive))
     setInteractive(false)
+    // Sleep pauses timer clocks on some platforms; re-check wall-clock due times on wake.
+    powerMonitor.on('resume', () => habitatClock.resync())
     try {
       globalShortcut.register('CommandOrControl+Shift+O', () => setInteractive(!interactive))
       globalShortcut.register('CommandOrControl+,', () => openSettings())

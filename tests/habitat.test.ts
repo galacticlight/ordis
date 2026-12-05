@@ -899,6 +899,53 @@ describe('timer fire path', () => {
     expect(main).toContain('captionAndSpeak')
   })
 
+  it('resync after sleep fires timers whose wall-clock due time passed while timers were paused', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(0)
+    const fired: string[] = []
+    let persisted: HabitatTask[] = []
+    const clock = createTaskClock({
+      now: () => Date.now(),
+      setTimeout,
+      clearTimeout: (id) => {
+        clearTimeout(id as ReturnType<typeof setTimeout>)
+      },
+      persist: (tasks) => {
+        persisted = tasks
+      },
+      onFire: (task) => fired.push(task.id)
+    })
+    const day = 24 * 3_600_000
+    clock.replace([
+      { id: 'once', kind: 'reminder', dueAt: 60_000, prompt: 'tea', createdAt: 0 },
+      { id: 'later', kind: 'timer', dueAt: 2 * day, prompt: '', createdAt: 0 },
+      {
+        id: 'daily',
+        kind: 'reminder',
+        dueAt: 3_600_000,
+        prompt: 'stretch',
+        createdAt: 0,
+        recurrence: { cadence: 'daily', hour: MORNING_HOUR, minute: 0 }
+      }
+    ])
+    // Wall clock jumps eight hours while the timer clock is paused (sleep): nothing fires on its own.
+    vi.setSystemTime(8 * 3_600_000)
+    vi.advanceTimersByTime(1_000)
+    expect(fired).toEqual([])
+    clock.resync()
+    expect(fired.sort()).toEqual(['daily', 'once'])
+    expect(clock.snapshot().map((t) => t.id).sort()).toEqual(['daily', 'later'])
+    expect(clock.snapshot().find((t) => t.id === 'daily')!.dueAt).toBeGreaterThan(8 * 3_600_000)
+    expect(persisted.map((t) => t.id).sort()).toEqual(['daily', 'later'])
+    // A second resync with nothing overdue is a no-op.
+    clock.resync()
+    expect(fired).toHaveLength(2)
+    clock.stop()
+    vi.useRealTimers()
+    const main = readFileSync(join(root, 'src/main/index.ts'), 'utf8')
+    expect(main).toContain("powerMonitor.on('resume', () => habitatClock.resync())")
+  })
+
   it('restores overdue timers on ready and fires them', () => {
     vi.useFakeTimers()
     vi.setSystemTime(10_000)
