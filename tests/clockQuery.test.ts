@@ -9,9 +9,9 @@ const FIXED = Date.UTC(2026, 11, 5, 7, 47, 5)
 const LA = { now: () => FIXED, locale: 'en-US', timeZone: 'America/Los_Angeles' }
 
 describe('clock queries: what is answered', () => {
-  const time = ['what time is it', 'What time is it?', "what's the time", 'whats the time', 'what is the time', 'what is the current time', 'tell me the time', 'what time is it right now', 'Ordis, what time is it please?', 'can you tell me the time', 'current time', 'what’s the time']
-  const date = ["what's the date", "what's today's date", 'what is the date today', 'what is today’s date', 'what date is it', "today's date", 'what is the current date']
-  const day = ['what day is it', 'What day is it today?', 'what day of the week is it', "what's the day", 'which day is it', 'what day is today']
+  const time = ['what time is it', 'What time is it?', "what's the time", 'whats the time', 'what is the time', 'what is the current time', 'tell me the time', 'what time is it right now', 'Ordis, what time is it please?', 'can you tell me the time', 'current time', 'what’s the time', 'time?', 'time', 'Time?', 'WHAT TIME IS IT']
+  const date = ["what's the date", "what's today's date", 'what is the date today', 'what is today’s date', 'what date is it', "today's date", 'what is the current date', 'date', 'date?', 'whats todays date', 'whats today’s date']
+  const day = ['what day is it', 'What day is it today?', 'what day of the week is it', "what's the day", 'which day is it', 'what day is today', 'day?', 'day']
   const both = ['what is the date and time', 'what time and date is it', 'date and time']
   it.each(time)('time: %s', (q) => expect(parseClockQuery(q)).toBe('time'))
   it.each(date)('date: %s', (q) => expect(parseClockQuery(q)).toBe('date'))
@@ -30,10 +30,25 @@ describe('clock queries: what is NOT a clock query (whole-utterance rule)', () =
     'what time zone is Denver in',
     'remind me what time it is at 5pm',
     'what is the date of the French revolution',
-    'time',
-    'date',
     'how long is left on the timer',
     'what is the capital of France',
+    // QA merge-gate negatives (16): none may be answered as a clock query
+    "what's the date of the election",
+    'what day is the meeting',
+    'time to go',
+    'is it time yet',
+    'what time is it in London',
+    'set a timer for what time it is',
+    'what time does the movie start',
+    'what day is thanksgiving',
+    "what's today's weather",
+    'what is the time complexity of quicksort',
+    'what is the date format in ISO 8601',
+    'what is the current time zone in Paris',
+    'what time is sunset',
+    'time zone',
+    'date of birth',
+    'day trading',
     ''
   ]
   it.each(not)('not clock: %j', (q) => {
