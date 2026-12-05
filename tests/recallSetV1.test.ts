@@ -16,7 +16,7 @@ describe('recall.v1.jsonl', () => {
   const items = loadRecallSet(join(dir, 'recall.v1.jsonl'))
 
   it('is a valid 50-item set whose ids all exist in the corpus', () => {
-    expect(validateRecallSet(items, loadCorpus(join(dir, 'recall.corpus.v1.json')))).toEqual([])
+    expect(validateRecallSet(items, loadCorpus(join(dir, 'recall.corpus.v1.json')), 50)).toEqual([])
     expect(new Set(items.map((i) => i.category))).toEqual(new Set(V1_CATEGORIES))
   })
 

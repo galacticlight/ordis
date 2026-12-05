@@ -1,12 +1,14 @@
 /**
  * Before/after retrieval comparison on recall.v1.jsonl (G9 fail-fast loop). Same set, same k values.
- * Run: npx vite-node eval/recall/compare.ts [--embed <modelRoot>]
+ * Run: npx vite-node eval/recall/compare.ts [--set v1|heldout] [--embed <modelRoot>]
  * Configs: bm25 (pre-v2 ranking), bm25+recency (newer-over-superseded), and, with --embed <root>, the
  * local fp32 embedder with and without the same recency rule. No figure here is a target or a pass.
+ * The held-out split is for evaluation only and must never be used for tuning or picking thresholds.
  */
 import { join } from 'node:path'
 import type { Embedder } from '../../src/shared/memory/retrieval'
 import { loadRecallSet, runRetrievalEval, type RecallItem } from './harness'
+import { parseRecallArgs, RECALL_SETS } from './sets'
 import { V1_CATEGORIES } from './validate'
 
 type Config = { name: string; opts: { recency?: boolean; embedder?: Embedder | null } }
@@ -33,20 +35,22 @@ async function table(items: RecallItem[], configs: Config[], ks: number[]): Prom
 }
 
 async function main(): Promise<void> {
-  const items = loadRecallSet(join(__dirname, 'recall.v1.jsonl'))
+  const { set, rest } = parseRecallArgs(process.argv.slice(2))
+  const spec = RECALL_SETS[set]
+  const items = loadRecallSet(join(__dirname, spec.items))
   const configs: Config[] = [
     { name: 'bm25', opts: { recency: false } },
     { name: 'bm25+recency', opts: { recency: true } }
   ]
-  const at = process.argv.indexOf('--embed')
-  if (at > 0) {
+  const at = rest.indexOf('--embed')
+  if (at >= 0) {
     const { createLocalEmbedder } = await import('../../src/main/localEmbedder')
-    const embedder = await createLocalEmbedder(process.argv[at + 1] ?? '')
+    const embedder = await createLocalEmbedder(rest[at + 1] ?? '')
     if (!embedder) throw new Error('embedder unavailable: model files not found locally')
     configs.push({ name: 'embed', opts: { embedder, recency: false } })
     configs.push({ name: 'embed+recency', opts: { embedder, recency: true } })
   }
-  console.log(`items=${items.length}`)
+  console.log(`set=${spec.label} file=${spec.items} items=${items.length}`)
   await table(items, configs, [3, 5])
 }
 
