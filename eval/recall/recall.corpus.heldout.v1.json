@@ -1,0 +1,314 @@
+[
+{
+"id": "fact:vehicle",
+"text": "vehicle: a yellow box bike named Pipit"
+},
+{
+"id": "fact:loft",
+"text": "loft: Crane Lane, third floor"
+},
+{
+"id": "fact:work",
+"text": "work: weekday mornings at the Glassworks"
+},
+{
+"id": "fact:commute",
+"text": "commute: the 6:15 am red tram from Crane Lane"
+},
+{
+"id": "fact:jacket_size",
+"text": "jacket_size: 50"
+},
+{
+"id": "fact:start_date",
+"text": "start_date: 8 September"
+},
+{
+"id": "fact:workshop",
+"text": "workshop: the annex kiln"
+},
+{
+"id": "like:0",
+"text": "Operator likes black coffee"
+},
+{
+"id": "like:1",
+"text": "Operator likes folk harmonica at dawn"
+},
+{
+"id": "like:2",
+"text": "Operator likes aisle seats"
+},
+{
+"id": "like:3",
+"text": "Operator likes sour rye bread"
+},
+{
+"id": "like:4",
+"text": "Operator likes handwritten notes"
+},
+{
+"id": "dislike:0",
+"text": "Operator dislikes mint"
+},
+{
+"id": "dislike:1",
+"text": "Operator dislikes open-plan offices"
+},
+{
+"id": "dislike:2",
+"text": "Operator dislikes late-night meetings"
+},
+{
+"id": "dislike:3",
+"text": "Operator dislikes sticky notes on the kiln"
+},
+{
+"id": "dislike:4",
+"text": "Operator dislikes wet wool"
+},
+{
+"id": "note:0",
+"text": "Digits for the annex kiln are 9-3-8-5"
+},
+{
+"id": "note:1",
+"text": "An extra tram ticket sits in the blue tin on the loft shelf"
+},
+{
+"id": "note:2",
+"text": "Nadia, my cousin in Solace, teaches ceramics"
+},
+{
+"id": "note:3",
+"text": "Nadia Chen is the kiln foreman and signs overtime slips"
+},
+{
+"id": "note:4",
+"text": "Optometrist Dr. Yarrow works from a practice on Quay Row"
+},
+{
+"id": "note:5",
+"text": "Eliot, a cousin of mine, plays accordion"
+},
+{
+"id": "note:6",
+"text": "Eliot Vargas repairs the kiln and keeps the spare heating coils"
+},
+{
+"id": "note:7",
+"text": "The Glassworks safety audit is named Robin and falls in autumn"
+},
+{
+"id": "note:8",
+"text": "I have a beagle called Robin"
+},
+{
+"id": "note:9",
+"text": "Saskia is my neighbor and keeps bees on the roof"
+},
+{
+"id": "note:10",
+"text": "Saskia Holm is the payroll clerk and issues travel vouchers"
+},
+{
+"id": "note:11",
+"text": "Smoked trout at Pine Street market is the best I know"
+},
+{
+"id": "note:12",
+"text": "The library card runs out in June 2028"
+},
+{
+"id": "note:13",
+"text": "Workshop radio passphrase is bramble-19"
+},
+{
+"id": "note:14",
+"text": "Robin the beagle goes to the groomer on 4 February"
+},
+{
+"id": "note:15",
+"text": "The Robin safety audit is walked through on 16 February"
+},
+{
+"id": "note:16",
+"text": "Pine Hall hosts the Thursday lecture series"
+},
+{
+"id": "note:17",
+"text": "The box-bike lock digits are 2-6-0-8"
+},
+{
+"id": "note:20",
+"text": "The eye exam is booked for Monday, 9 am"
+},
+{
+"id": "note:21",
+"text": "The eye exam was shifted to Wednesday, 2 pm"
+},
+{
+"id": "note:22",
+"text": "The eye exam is now booked for Friday, 10 am"
+},
+{
+"id": "note:23",
+"text": "Clay allowance each week is 80 marks"
+},
+{
+"id": "note:24",
+"text": "Increased the clay allowance to 120 marks"
+},
+{
+"id": "note:25",
+"text": "Reduced the clay allowance to 95 marks"
+},
+{
+"id": "note:26",
+"text": "The annex kiln code this month is amber-leaf"
+},
+{
+"id": "note:27",
+"text": "Updated kiln code: pewter-gate"
+},
+{
+"id": "note:28",
+"text": "Newest kiln code is linen-vole"
+},
+{
+"id": "note:29",
+"text": "Intend to go to Solace on 2 April"
+},
+{
+"id": "note:30",
+"text": "The Solace trip is now booked for 18 April"
+},
+{
+"id": "note:31",
+"text": "Scrapped April; setting off for Solace on 5 May"
+},
+{
+"id": "note:32",
+"text": "Enrolled in a beginner pottery class"
+},
+{
+"id": "note:33",
+"text": "Stepped up to the intermediate wheel class in May"
+},
+{
+"id": "note:34",
+"text": "Switched to a glazing workshop in July"
+},
+{
+"id": "note:35",
+"text": "My workshop cubby is number 19"
+},
+{
+"id": "note:36",
+"text": "Workshop reassigned me to cubby 27"
+},
+{
+"id": "note:37",
+"text": "Workshop reassigned me again, now cubby 63"
+},
+{
+"id": "note:38",
+"text": "Staff parking is bay C-4"
+},
+{
+"id": "note:39",
+"text": "Reassigned to parking bay C-11"
+},
+{
+"id": "note:40",
+"text": "Reassigned again to parking bay A-2"
+},
+{
+"id": "note:41",
+"text": "My reading glasses are 1.25"
+},
+{
+"id": "note:42",
+"text": "New reading glasses are 1.50"
+},
+{
+"id": "note:43",
+"text": "Latest reading glasses are 1.75"
+},
+{
+"id": "note:44",
+"text": "Loft heating comes on at 5 am"
+},
+{
+"id": "note:45",
+"text": "Changed loft heating to start at 6 am"
+},
+{
+"id": "note:46",
+"text": "Changed loft heating again, now 6:30 am"
+},
+{
+"id": "note:47",
+"text": "Guild meeting is on the first Tuesday"
+},
+{
+"id": "note:48",
+"text": "Guild meeting rescheduled for the second Wednesday"
+},
+{
+"id": "note:49",
+"text": "Guild meeting now set for the last Thursday"
+},
+{
+"id": "note:50",
+"text": "Nadia's ceramics studio in Solace starts trading at 9 am"
+},
+{
+"id": "note:51",
+"text": "Pine Street market starts trading at 7 am"
+},
+{
+"id": "note:52",
+"text": "Pine Hall's doors open at 5 pm"
+},
+{
+"id": "note:53",
+"text": "An extra loft key sits in the cedar drawer"
+},
+{
+"id": "note:54",
+"text": "The guild collects its social dues on the 12th"
+},
+{
+"id": "note:55",
+"text": "The box-bike policy renews on the 22nd"
+},
+{
+"id": "note:56",
+"text": "Nadia, my cousin, sings with a choir"
+},
+{
+"id": "note:57",
+"text": "The Glassworks is on Miller Street"
+},
+{
+"id": "note:58",
+"text": "Groomer for Robin is on Ash Lane"
+},
+{
+"id": "note:59",
+"text": "Visitor network passphrase is kilnvisitor-4"
+},
+{
+"id": "note:60",
+"text": "Pine Hall sells coffee during lectures"
+},
+{
+"id": "note:61",
+"text": "The annex storeroom combination is 1-1-4-0"
+},
+{
+"id": "note:62",
+"text": "Dr. Yarrow's practice opens at 8:30 am"
+}
+]

@@ -54,6 +54,18 @@ export interface OperatorMemory {
   dislikes: string[]
   facts: Record<string, string>
   updatedAt: number
+  /**
+   * Schema v2 (additive): per-item metadata keyed by memoryItemKey() ("note:<text>", "like:<text>",
+   * "dislike:<text>", "fact:<key>=<value>"). v1 files have none; old readers ignore it.
+   */
+  itemMeta?: Record<string, MemoryItemMeta>
+}
+
+export interface MemoryItemMeta {
+  /** ms epoch when the item was saved. For items migrated from v1 this is an order-preserving estimate. */
+  createdAt: number
+  /** True when createdAt was estimated during the v1 -> v2 migration. */
+  migrated?: boolean
 }
 
 export interface StreamChunk {
