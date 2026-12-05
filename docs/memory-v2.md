@@ -169,3 +169,19 @@ path. Caveat: the rule was tuned on this same set (no held-out split), so these 
 3. Add per-item `createdAt` to OperatorMemory (schema v2, with migration) so recency does not depend on
    array order, and so facts overwritten by key keep history.
 4. Similarity floor for abstain; then end-to-end recall with a model (Evaluation Lead's R6 harness).
+
+## 8. Phase 2 status (built on this branch)
+- **Clear conversation history** (`73373ec`): Settings button (with confirm dialog) → `history:clear` IPC →
+  `clearConversationHistory()` empties RAM and atomically writes an empty history.json. Chat phrases
+  ("clear our conversation", "wipe the chat history", "forget this conversation") go through the existing
+  habitat command layer (`handleHabitatTurn`, `src/shared/habitat/tasks.ts`), the same layer that handles
+  mute/unmute. memory.json is untouched.
+- **Top-5 injection** (`e58b51e`, recency added in `5de52b7`): `composeMessages` → `formatMemoryBlock(memory, latest)`;
+  more than 5 items → top-5 keyword matches for the current turn; 5 or fewer → byte-identical pre-v2 prompt
+  (pinned in `tests/memoryInjection.test.ts`). Covered by the network guard.
+- **Proposals** (`5b1a924`): implicit statements on the live path ("I like jazz", "I work nights") no longer
+  write memory.json; they become proposals in `<userData>/proposals.json` (atomic write, 0600, quarantine,
+  cap 20). Confirm via chat ("log it", "log them all") or Settings **Log**; reject via "discard" or Settings
+  **Discard**. Explicit commands ("remember that…", "note that…", "don't forget…") still save directly: the
+  command is the confirmation. `proposalsFromModelOutput` defines the model-proposal contract; the
+  extraction call itself is not wired.
