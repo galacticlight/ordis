@@ -8,6 +8,25 @@ import {
   type Vec3
 } from './mercuryField'
 import { createMercuryVolume, mercuryVolumeMaterial } from './mercuryRaymarch'
+import {
+  applyMercuryDrive,
+  mercuryFluxUniforms,
+  speechDrive,
+  wanderAmount,
+  wanderRest,
+  type SpeechDrive
+} from './mercuryMotion'
+import {
+  chooseRenderPath,
+  isWebGL2Context,
+  probeRaymarchProgram,
+  requestedRenderPath,
+  type AvatarRenderPath,
+  type ProbeRendererLike
+} from './mercuryRenderPath'
+import { VoiceEnvelope } from './voiceEnvelope'
+
+export type { AvatarRenderPath } from './mercuryRenderPath'
 
 export const PALETTE = {
   ivory: 0xf4ebda,
@@ -71,13 +90,23 @@ export const MOTION = {
   mercuryRippleDisplace: 0.055,
   mercurySmoothK: 0.06,
   mercurySteps: 56,
-  mercuryIdleSteps: 36
+  mercuryIdleSteps: 36,
+  /** Mesh fallback: per-axis liquid wobble so the sphere is never static either. */
+  meshFluxAmt: 0.022,
+  meshFluxSpeakBoost: 0.03
 } as const
 
-export type AvatarRenderPath = 'mesh' | 'raymarch'
+/** Raymarch pixel budget: device pixel ratio cap and default render scale. */
+export const MERCURY_PERF = {
+  maxPixelRatio: 2,
+  renderScale: 1
+} as const
 
 export type OrdisAvatarOptions = {
+  /** Requested path; raymarch still falls back to mesh if WebGL2 or the shader is unavailable. */
   renderPath?: AvatarRenderPath
+  /** Multiplier on the capped device pixel ratio (0.5..1). Lower it to cut fragment cost. */
+  renderScale?: number
 }
 
 export const OVERLAY_FRUSTUM = { width: 420, height: 640 } as const
@@ -393,14 +422,19 @@ export class OrdisAvatar {
   /** Deterministic phase salt so speed jitter is stable per ring index. */
   private rippleSalt = 0
   private renderPath: AvatarRenderPath = 'mesh'
+  private readonly voice = new VoiceEnvelope()
+  private fluxTime = 0
+  private drive: SpeechDrive = { speaking: false, amp: 0 }
 
+  /** Raymarch by default; `?mercury=mesh` forces the mesh sphere. */
   static resolveRenderPath(search = typeof window !== 'undefined' ? window.location.search : ''): AvatarRenderPath {
-    return new URLSearchParams(search).get('mercury') === 'raymarch' ? 'raymarch' : 'mesh'
+    return requestedRenderPath(search)
   }
 
   constructor(canvas: HTMLCanvasElement, options: OrdisAvatarOptions = {}) {
     this.renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'low-power' })
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
+    const scale = Math.min(1, Math.max(0.5, options.renderScale ?? MERCURY_PERF.renderScale))
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, MERCURY_PERF.maxPixelRatio) * scale)
     this.renderer.setClearColor(0x000000, 0)
     this.renderer.setSize(canvas.clientWidth || OVERLAY_FRUSTUM.width, canvas.clientHeight || 420, false)
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping
@@ -442,7 +476,18 @@ export class OrdisAvatar {
       radius: spec.radius
     }))
     this.loop = this.loop.bind(this)
-    this.setRenderPath(options.renderPath ?? OrdisAvatar.resolveRenderPath())
+    const requested = options.renderPath ?? OrdisAvatar.resolveRenderPath()
+    const chosen = chooseRenderPath(requested, isWebGL2Context(this.renderer.getContext()), () => {
+      this.setRenderPath('raymarch')
+      return probeRaymarchProgram(
+        this.renderer as unknown as ProbeRendererLike,
+        this.mercuryVolume,
+        this.camera,
+        this.scene,
+        this.mercuryVolumeMat
+      )
+    })
+    this.setRenderPath(chosen.path)
     this.raf = requestAnimationFrame(this.loop)
   }
 
@@ -463,11 +508,28 @@ export class OrdisAvatar {
 
   setStatus(status: CompanionStatus): void {
     this.status = status
+    // A new turn (thinking) or push-to-talk (listening) means main cancelled its speech queue;
+    // cancelSpeech() sends nothing to the renderer, so drop the scheduled voice here. 'idle' does
+    // NOT clear it: main sends 'idle' right after queueing speech, while audio is still to come.
+    if (status === 'thinking' || status === 'listening') {
+      this.voice.clear()
+      this.voiceAmp = 0
+    }
   }
 
   setVoiceAmp(rms: number): void {
     const next = gainVoiceAmp(rms)
     if (next > this.voiceAmp) this.voiceAmp = next
+  }
+
+  /** Schedule a played clip's windowed RMS so the core follows the voice for its whole length. */
+  pushVoice(samples: Float32Array, sampleRate: number, nowMs = performance.now()): void {
+    this.voice.push(samples, sampleRate, nowMs)
+  }
+
+  /** Current speech drive (speaking flag + 0..1 amp); exposed for the spike and tests. */
+  getSpeechDrive(): SpeechDrive {
+    return this.drive
   }
 
   resize(width: number, height: number): void {
@@ -536,10 +598,16 @@ export class OrdisAvatar {
     this.raf = requestAnimationFrame(this.loop)
     if (this.paused) return
     const dt = this.clock.getDelta()
+    // Hidden window: keep motion time-based but do not paint.
+    if (typeof document !== 'undefined' && document.hidden) {
+      this.tickMotion(this.clock.elapsedTime, dt)
+      return
+    }
     const t = this.clock.elapsedTime
     // Idle / low-power: skip every other paint. Motion stays time-based via the clock
     // so resumed frames stay continuous (not frame-counted).
-    if (this.status === 'idle') {
+    // Idle (and no voice playing): paint every other frame (~30 fps on a 60 Hz display).
+    if (this.status === 'idle' && !this.drive.speaking) {
       this.idleSkip += 1
       if (this.idleSkip % 2 === 1) {
         this.tickMotion(t, dt)
@@ -558,17 +626,23 @@ export class OrdisAvatar {
     this.seal.position.set(SEAL_POSITION[0], SEAL_POSITION[1] + breath, SEAL_POSITION[2])
     this.seal.rotation.set(pitch, yaw, 0)
 
+    const voiceNow = this.voice.sample(performance.now())
+    const live = gainVoiceAmp(voiceNow.rms)
+    if (live > this.voiceAmp) this.voiceAmp = live
     let amp = this.voiceAmp
     this.voiceAmp = decayVoiceAmp(this.voiceAmp, dt)
-    if (this.status === 'speaking') {
+    const drive = speechDrive(this.status, voiceNow.active, live, amp)
+    const speaking = drive.speaking
+    if (speaking) {
       // Soft speech-shaped floor when TTS amp has not arrived yet, plus a slow organic wobble.
       const wobble =
         MOTION.speakFloorWobbleA * Math.sin(t * MOTION.speakFloorWobbleHzA) +
         MOTION.speakFloorWobbleB * Math.sin(t * MOTION.speakFloorWobbleHzB + 0.7)
       amp = Math.max(amp, MOTION.speakEnvelope + wobble)
     }
-    const pulse = softCorePulse(t, this.status === 'speaking' ? amp : 0)
-    const idleMul = this.status === 'idle' ? MOTION.idleIntensity : 1
+    this.drive = { speaking, amp: speaking ? amp : 0 }
+    const pulse = softCorePulse(t, speaking ? amp : 0)
+    const idleMul = this.status === 'idle' && !speaking ? MOTION.idleIntensity : 1
     this.mercuryMat.emissiveIntensity = 0.42 * pulse * idleMul * (this.status === 'thinking' ? 0.8 : 1)
     this.glowMat.opacity = 0.32 * pulse * idleMul
     this.coreLight.intensity = 1.2 * pulse * idleMul
@@ -578,7 +652,14 @@ export class OrdisAvatar {
         idleMul *
         Math.sin(t * MOTION.idleMicroCausticHzA) *
         Math.sin(t * MOTION.idleMicroCausticHzB + 0.4)
-    this.mercury.scale.setScalar(caustic)
+    // Mesh fallback flux: slow per-axis wobble, deeper with the voice. Never a uniform still sphere.
+    const meshFlux = MOTION.meshFluxAmt + (speaking ? amp * MOTION.meshFluxSpeakBoost : 0)
+    const fluxRate = speaking ? 1.6 : 0.6
+    this.mercury.scale.set(
+      caustic * (1 + meshFlux * Math.sin(t * 1.3 * fluxRate)),
+      caustic * (1 + meshFlux * Math.sin(t * 1.7 * fluxRate + 1.9)),
+      caustic * (1 + meshFlux * Math.sin(t * 1.1 * fluxRate + 3.7))
+    )
     this.glow.scale.setScalar(0.92 + 0.08 * pulse)
 
     // TODO(voice-in): on-device STT can drive status==='listening' later. Keep dormant —
@@ -592,7 +673,7 @@ export class OrdisAvatar {
       this.arabesque.rotation.y += MOTION.thinkSpinRadPerSec * dt
     }
 
-    if (this.status === 'speaking') {
+    if (speaking) {
       const youngest = Math.min(...this.rippleAge)
       const gap = effectiveRippleGap(amp)
       if (youngest >= gap) this.startRipple(rippleAmpFromVoice(amp, true))
@@ -606,7 +687,7 @@ export class OrdisAvatar {
       const mat = mesh.material as THREE.ShaderMaterial
       mat.uniforms.uLife!.value = life
       // Keep amp coupled while the ring lives so late TTS peaks still brighten it.
-      if (mesh.visible && this.status === 'speaking') {
+      if (mesh.visible && speaking) {
         const live = rippleAmpFromVoice(amp, true)
         const held = mat.uniforms.uAmp!.value as number
         mat.uniforms.uAmp!.value = Math.max(held, live)
@@ -619,11 +700,22 @@ export class OrdisAvatar {
         if (life >= 1) mesh.visible = false
       }
     }
-    this.syncMercuryVolume(t, dt, pulse, idleMul, amp)
+    this.syncMercuryVolume(t, dt, pulse, idleMul, amp, speaking)
   }
 
-  private syncMercuryVolume(t: number, dt: number, pulse: number, idleMul: number, amp: number): void {
-    const speakBoost = this.status === 'speaking' ? 1.7 : 1
+  private syncMercuryVolume(
+    t: number,
+    dt: number,
+    pulse: number,
+    idleMul: number,
+    amp: number,
+    speaking: boolean
+  ): void {
+    const speakBoost = speaking ? 1.7 : 1
+    const drive: SpeechDrive = { speaking, amp: speaking ? amp : 0 }
+    const flux = mercuryFluxUniforms(drive)
+    this.fluxTime += Math.max(0, dt) * flux.fluxRate
+    const wander = wanderAmount(drive)
     const params = {
       viscosity: MOTION.mercuryViscosity,
       restore: MOTION.mercuryRestore,
@@ -636,9 +728,9 @@ export class OrdisAvatar {
     for (let i = 0; i < this.mercuryBalls.length; i += 1) {
       const ball = this.mercuryBalls[i]
       if (!ball) continue
-      integrateMercuryBall(ball.pos, ball.vel, ball.rest, t, dt, params)
+      integrateMercuryBall(ball.pos, ball.vel, wanderRest(ball.rest, i, t, wander), t, dt, params)
       balls[i]?.set(ball.pos.x, ball.pos.y, ball.pos.z)
-      radii[i] = ball.radius * (this.status === 'speaking' ? 1 + amp * 0.04 : 1)
+      radii[i] = ball.radius * (speaking ? 1 + amp * 0.04 : 1)
     }
     const ripples = uniforms.uRipples!.value as THREE.Vector4[]
     for (let i = 0; i < 3; i += 1) {
@@ -646,7 +738,7 @@ export class OrdisAvatar {
       const life = Math.min(1, age / MOTION.speakRippleLife)
       const speed = this.rippleSpeed[i] ?? 1
       const held = ripples[i]?.y ?? 0
-      const rAmp = raymarchRippleAmp(life, held, this.status === 'speaking', amp)
+      const rAmp = raymarchRippleAmp(life, held, speaking, amp)
       ripples[i]?.set(life, rAmp, speed, 0)
     }
     this.mercuryVolume.updateWorldMatrix(true, false)
@@ -656,9 +748,10 @@ export class OrdisAvatar {
     uniforms.uTime!.value = t
     uniforms.uPulse!.value = pulse
     uniforms.uIdleMul!.value = idleMul
-    uniforms.uNoiseAmt!.value = MOTION.idleMicroCaustic * idleMul * (this.status === 'speaking' ? 1.35 : 0.85)
+    uniforms.uNoiseAmt!.value = MOTION.idleMicroCaustic * idleMul * (speaking ? 1.35 : 0.85)
     uniforms.uRippleDisplace!.value = MOTION.mercuryRippleDisplace
     uniforms.uSmoothK!.value = MOTION.mercurySmoothK
-    uniforms.uSteps!.value = this.status === 'idle' ? MOTION.mercuryIdleSteps : MOTION.mercurySteps
+    uniforms.uSteps!.value = this.status === 'idle' && !speaking ? MOTION.mercuryIdleSteps : MOTION.mercurySteps
+    applyMercuryDrive(uniforms, flux, this.fluxTime)
   }
 }

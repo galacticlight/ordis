@@ -5,8 +5,10 @@ import { describe, expect, it } from 'vitest'
 import { osPlaybackCandidates, playbackArgs, resolvePlaybackBin } from '../src/main/playback'
 
 const root = process.cwd()
+// Resealed for the mercury always-on flux + speech RMS fix (Operator-approved for that change only).
+// Previous avatar seal: 56c2f2f773fc0d71ca38f82c69a97b0ab5ad19724dcc268c578ba2a7ca916bcf. overlay.css unchanged.
 const CUBE_SEAL = {
-  avatar: '56c2f2f773fc0d71ca38f82c69a97b0ab5ad19724dcc268c578ba2a7ca916bcf',
+  avatar: '7dffdebb0ab916706790732c2bd5c8a74666e6a3349f637bda098b13833e162c',
   overlayCss: 'f2517eb5554584cd955b11fa914e95f2376da1637e210bf22caf1cf15f9334fa'
 }
 
@@ -45,6 +47,7 @@ describe('main-process audible playback', () => {
     expect(overlay).toContain('ac.resume()')
     expect(overlay).toContain('console.error')
     expect(overlay).toContain('setVoiceAmp')
+    expect(overlay).toContain('pushVoice')
     expect(overlay).toContain('payload.speakers')
     const tts = readFileSync(join(root, 'src/main/tts.ts'), 'utf8')
     expect(tts).toContain('synthesizeKokoro')

@@ -5,6 +5,7 @@ import type { CompanionStatus, PublicSettings } from '../../shared/types'
 import type { ConfirmPrompt } from '../../shared/agent/confirmBroker'
 import { confirmCaption, confirmKeyDecision } from '../../shared/agent/confirmUi'
 import { createPushToTalk } from './pushToTalk'
+import { pcm16leToFloat32, sampleRms } from './avatar/voiceEnvelope'
 
 function must<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id)
@@ -37,16 +38,6 @@ function audioContext(): AudioContext {
   return audioCtx
 }
 
-function pcm16leToFloat32(pcm: Uint8Array): Float32Array {
-  const view = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength)
-  const count = Math.floor(pcm.byteLength / 2)
-  const out = new Float32Array(count)
-  for (let i = 0; i < count; i++) {
-    out[i] = view.getInt16(i * 2, true) / 32768
-  }
-  return out
-}
-
 function pumpPlayback(): void {
   const ac = audioContext()
   if (ac.state !== 'running') {
@@ -67,6 +58,8 @@ function pumpPlayback(): void {
     pumpPlayback()
   }
   src.start()
+  // Renderer Web Audio path: key the envelope to the real start of this buffer.
+  scene.pushVoice(next.getChannelData(0), next.sampleRate)
 }
 
 let resumeMissLogged = false
@@ -89,24 +82,18 @@ async function resumePlayback(): Promise<void> {
   if (ac.state === 'running' && !playing && playbackQueue.length > 0) pumpPlayback()
 }
 
-function sampleRms(samples: Float32Array): number {
-  const n = samples.length
-  if (n === 0) return 0
-  let acc = 0
-  for (let i = 0; i < n; i += 1) {
-    const v = samples[i] ?? 0
-    acc += v * v
-  }
-  return Math.sqrt(acc / n)
-}
-
 function enqueueVoice(sampleRate: number, pcm: Uint8Array, speakers = false): void {
   if (pcm.byteLength < 2 || sampleRate < 1) return
   const samples = pcm16leToFloat32(pcm)
   if (samples.length === 0) return
-  scene.setVoiceAmp(sampleRms(samples))
   void resumePlayback()
-  if (speakers) return
+  if (speakers) {
+    // Main's native player (afplay/paplay) starts this clip now: onset kick plus a windowed RMS
+    // envelope keyed to receipt, so the core follows the whole clip (not one whole-clip RMS).
+    scene.setVoiceAmp(sampleRms(samples))
+    scene.pushVoice(samples, sampleRate)
+    return
+  }
   const ac = audioContext()
   const buf = ac.createBuffer(1, samples.length, sampleRate)
   buf.getChannelData(0).set(samples)
