@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
+import { join, sep } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createToolExecutor } from '@shared/agent/executor'
 import { buildToolRegistry } from '@shared/agent/toolset'
@@ -288,6 +288,29 @@ describe('multiple roots, normalization and root rules', () => {
     expect(rejectRoot('/home/u/.config/ordis/sub', ['/home/u/.config/ordis'])).toMatch(/own data/)
     expect(rejectRoot('/home/u', ['/home/u/.config/ordis'])).toMatch(/own data/)
     expect(rejectRoot('/home/u/Documents', ['/home/u/.config/ordis'])).toBeNull()
+  })
+
+  it('rejectRoot refuses the home folder itself (~), including a trailing slash', () => {
+    const home = realpathSync(homedir())
+    expect(rejectRoot(home)).toMatch(/home folder/)
+    expect(rejectRoot(home + sep)).toMatch(/home folder/)
+    expect(rejectRoot(homedir())).toMatch(/home folder/)
+    expect(normalizeRoots([home, home + sep, homedir()])).toEqual([])
+  })
+
+  it('rejectRoot refuses the home folder reached via a symlink', () => {
+    const home = realpathSync(homedir())
+    const link = join(base, 'home-link')
+    symlinkSync(home, link)
+    expect(rejectRoot(link)).toMatch(/home folder/)
+    expect(rejectRoot(link + sep)).toMatch(/home folder/)
+    expect(normalizeRoots([link])).toEqual([])
+  })
+
+  it('rejectRoot accepts a ~/Documents-style subfolder of home', () => {
+    const documents = join(realpathSync(homedir()), 'Documents')
+    expect(rejectRoot(documents)).toBeNull()
+    expect(normalizeRoots([documents])).toEqual([documents])
   })
 
   it('does not modify any file (read-only): fixture bytes unchanged after all tool calls', async () => {

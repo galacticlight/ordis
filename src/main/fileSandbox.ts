@@ -12,6 +12,7 @@
  */
 import { realpathSync, statSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { basename, isAbsolute, resolve, sep } from 'node:path'
 
 export const MAX_ROOTS = 5
@@ -45,18 +46,38 @@ export function normalizeRoots(raw: unknown): string[] {
     if (typeof item !== 'string') continue
     const value = item.trim()
     if (!value || !isAbsolute(value) || value === resolve(value, sep) || out.includes(value)) continue
+    if (isHomeDir(value)) continue // persisted home roots (pre-decision 4) must not survive a reload
     out.push(value)
     if (out.length >= MAX_ROOTS) break
   }
   return out
 }
 
+
+/** Collapse trailing slashes; follow symlinks when the path exists. Used so home and userData checks are variant-stable. */
+export function canonicalPath(path: string): string {
+  try {
+    return realpathSync(path)
+  } catch {
+    return resolve(path)
+  }
+}
+
+/** True when `path` is the user's home folder itself (not a subfolder), after realpath / trailing-slash normalisation. */
+export function isHomeDir(path: string, home: string = homedir()): boolean {
+  return canonicalPath(path) === canonicalPath(home)
+}
+
 /** Why a folder chosen in the dialog cannot be a root, or null when acceptable. */
 export function rejectRoot(real: string, forbiddenInside: readonly string[] = []): string | null {
-  if (real === resolve(real, sep)) return 'the filesystem root cannot be shared'
+  const candidate = canonicalPath(real)
+  if (candidate === resolve(candidate, sep)) return 'the filesystem root cannot be shared'
+  // Dev CEO decision 4: the home folder itself is too broad; a subfolder is allowed.
+  if (isHomeDir(candidate)) return 'the home folder cannot be shared; share a subfolder instead'
   for (const dir of forbiddenInside) {
-    if (real === dir || real.startsWith(dir + sep)) return 'that folder holds Ordis\'s own data'
-    if (dir.startsWith(real + sep)) return 'that folder contains Ordis\'s own data'
+    const forbidden = canonicalPath(dir)
+    if (candidate === forbidden || candidate.startsWith(forbidden + sep)) return 'that folder holds Ordis\'s own data'
+    if (forbidden.startsWith(candidate + sep)) return 'that folder contains Ordis\'s own data'
   }
   return null
 }
