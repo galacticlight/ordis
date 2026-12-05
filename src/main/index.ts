@@ -50,7 +50,7 @@ import { SpeechQueue } from '../shared/voice/speechQueue'
 import { logSpeechDebug } from '../shared/voice/speechDebug'
 import { startOsPlayback } from './playback'
 import { handleForgetConfirmTurn, type PendingForgetConfirm } from '../shared/memory/operatorMemory'
-import { createTaskClock, formatFireLine, handleHabitatTurn } from '../shared/habitat/tasks'
+import { createTaskClock, formatFireLine, handleHabitatTurn, handleTaskCancelConfirmTurn, type PendingTaskCancel } from '../shared/habitat/tasks'
 import { answerClockQuery } from '../shared/habitat/clockQuery'
 import { persistSetupNoticeSeen, setupNoticeText, shouldShowSetupNotice } from '../shared/setupNotice'
 import { setKokoroCache, warmupKokoro } from './kokoro'
@@ -73,6 +73,7 @@ let memory: OperatorMemory = { ...DEFAULT_MEMORY, likes: [], dislikes: [], notes
 let history: ChatMessage[] = []
 let pendingProposals: MemoryProposal[] = []
 let pendingForget: PendingForgetConfirm | undefined
+let pendingTaskCancel: PendingTaskCancel | undefined
 let abort: AbortController | null = null
 let interactive = false
 let hitHover = false
@@ -534,6 +535,33 @@ async function runChat(text: string): Promise<void> {
     // A different command drops the pending forget confirm (nothing was deleted).
     pendingForget = undefined
   }
+  if (pendingTaskCancel && pendingTaskCancel.candidates.length > 0) {
+    const cancelTurn = handleTaskCancelConfirmTurn(
+      trimmed,
+      memory,
+      habitatClock.snapshot(),
+      pendingTaskCancel,
+      Date.now()
+    )
+    if (cancelTurn.handled) {
+      pendingTaskCancel = cancelTurn.pending
+      memory = cancelTurn.memory
+      saveMemory(memory)
+      habitatClock.replace(cancelTurn.tasks)
+      history.push(newMessage('operator', trimmed))
+      const full = guardOutgoing(cancelTurn.reply)
+      sendOverlay('ordis:status', 'speaking')
+      for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
+      speak(full)
+      history.push(newMessage('ordis', full))
+      history = capHistory(history)
+      persist()
+      sendOverlay('ordis:status', 'idle')
+      return
+    }
+    // A different command drops the pending task-cancel confirm (nothing was cancelled).
+    pendingTaskCancel = undefined
+  }
   const proposalTurn = handleProposalTurn(trimmed, { memory, pending: pendingProposals })
   if (proposalTurn.handled) {
     if (proposalTurn.memoryChanged) {
@@ -573,10 +601,12 @@ async function runChat(text: string): Promise<void> {
     now: Date.now(),
     voiceOutEnabled: settings.voiceOutEnabled,
     hasApiKey: Boolean(settings.apiKey.trim()),
-    pendingForget
+    pendingForget,
+    pendingTaskCancel
   })
   if (habitat.handled) {
     pendingForget = habitat.pendingForget
+    pendingTaskCancel = habitat.pendingTaskCancel
     memory = habitat.memory
     saveMemory(memory)
     habitatClock.replace(habitat.tasks)
@@ -598,6 +628,7 @@ async function runChat(text: string): Promise<void> {
     sendOverlay('ordis:status', 'idle')
     return
   }
+  pendingTaskCancel = undefined
   // Implicit statements ("I like jazz") become pending proposals; memory.json changes only on confirm.
   const freshProposals = proposalsFromUtterance(memory, trimmed, Date.now(), newProposalId)
   if (freshProposals.length > 0) setPendingProposals(addProposals(pendingProposals, freshProposals, memory))

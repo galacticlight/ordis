@@ -7,13 +7,17 @@ import {
   handleForgetConfirmTurn,
   ingestOperatorUtterance,
   foldApostrophes,
+  isConfirmForgetQuery,
   isDontLetMeForget,
   isForgetQuery,
   isForgetTaskQuery,
+  isGenericForgetTaskQuery,
   isRecallQuery,
+  isRejectForgetQuery,
   isUndoForgetQuery,
   memoryChanged,
   recallSpeech,
+  recordForgottenTasks,
   undoForgetReply,
   undoLastForget,
   type PendingForgetConfirm
@@ -61,6 +65,14 @@ export interface HabitatTurnInput {
   hasApiKey?: boolean
   /** Pending forget-confirm from a previous turn (weak or ambiguous needle). */
   pendingForget?: PendingForgetConfirm
+  /** Pending confirm for a generic "forget the reminder/timer" phrase (QA M1). */
+  pendingTaskCancel?: PendingTaskCancel
+}
+
+export interface PendingTaskCancel {
+  kind?: HabitatTaskKind
+  candidates: HabitatTask[]
+  utterance: string
 }
 
 export interface HabitatTurn {
@@ -74,6 +86,7 @@ export interface HabitatTurn {
   clearHistory?: boolean
   /** Set or cleared when a forget needs confirmation, is confirmed, or is rejected. */
   pendingForget?: PendingForgetConfirm
+  pendingTaskCancel?: PendingTaskCancel
 }
 
 export type TaskClockIo = {
@@ -102,7 +115,7 @@ function matchDuration(text: string): { amount: number; unit: string; index: num
 }
 
 function clean(value: string | undefined): string {
-  return (value ?? '').replace(/\s+/g, ' ').trim().replace(/[.,;]+$/, '')
+  return (value ?? '').replace(/\s+/g, ' ').trim().replace(/[.,;!?]+$/, '')
 }
 
 function tzOffsetMs(instant: number, timeZone: string): number {
@@ -930,6 +943,136 @@ export function isClearHistoryQuery(text: string): boolean {
 export const CLEAR_HISTORY_REPLY =
   'Conversation log purged, Operator. Ordis keeps your saved notes; the chatter is gone.'
 
+
+export function forgetTaskConfirmPrompt(
+  candidates: readonly HabitatTask[],
+  now: number,
+  kind?: HabitatTaskKind
+): string {
+  if (candidates.length === 1) {
+    const task = candidates[0]
+    return `Ordis has ${formatPendingLine(task!, now)}, Operator. Shall Ordis cancel it? Say "yes" or "keep it".`
+  }
+  const label = kind === 'timer' ? 'timer' : kind === 'reminder' ? 'reminder' : 'timer or reminder'
+  const listed = joinEnglish(candidates.map((task) => formatPendingLine(task, now)))
+  return `Ordis has more than one ${label}, Operator: ${listed}. Which one should Ordis cancel? Name it, or say "keep them".`
+}
+
+function pickPendingTasks(text: string, candidates: readonly HabitatTask[]): HabitatTask[] {
+  let needle = clean(foldApostrophes(text)).toLowerCase()
+  needle = needle.replace(/^(?:please\s+)?(?:forget(?:\s+about)?|cancel|never mind|nevermind)\s+/i, '')
+  needle = needle.replace(/^(?:the|a|an|my|this|that)\s+/i, '')
+  needle = needle.replace(/\s+(?:timer|reminder)s?\s*$/i, '')
+  needle = clean(needle).toLowerCase()
+  if (!needle || /^(?:all|the|a|an|my|this|that|it|them|those)$/i.test(needle)) return []
+  return candidates.filter((task) => {
+    const prompt = task.prompt.toLowerCase()
+    return (prompt.length > 0 && (prompt.includes(needle) || needle.includes(prompt)))
+  })
+}
+
+function applyForgetTaskCancel(
+  memory: OperatorMemory,
+  tasks: HabitatTask[],
+  targets: readonly HabitatTask[],
+  utterance: string,
+  now: number
+): { memory: OperatorMemory; tasks: HabitatTask[]; reply: string } {
+  const present = targets.filter((target) =>
+    tasks.some((task) => task.id === target.id && task.kind === target.kind && task.prompt === target.prompt)
+  )
+  if (present.length === 0) {
+    return {
+      memory,
+      tasks,
+      reply: cancelMissReply(present[0]?.kind, present[0]?.prompt || undefined)
+    }
+  }
+  const ids = new Set(present.map((task) => task.id))
+  const nextTasks = tasks.filter((task) => !ids.has(task.id))
+  const nextMemory = recordForgottenTasks(memory, present, utterance, now)
+  const undo = ' Say "undo" if that was a mistake.'
+  if (present.length === 1) {
+    const target = present[0]!
+    return {
+      memory: nextMemory,
+      tasks: nextTasks,
+      reply: `Cancelled, Operator. Ordis has released that ${target.kind}.${undo}`
+    }
+  }
+  return {
+    memory: nextMemory,
+    tasks: nextTasks,
+    reply: `Cancelled, Operator. Ordis has released those tasks.${undo}`
+  }
+}
+
+export function handleTaskCancelConfirmTurn(
+  text: string,
+  memory: OperatorMemory,
+  tasks: HabitatTask[],
+  pending: PendingTaskCancel | undefined,
+  now = Date.now()
+): {
+  memory: OperatorMemory
+  tasks: HabitatTask[]
+  pending: PendingTaskCancel | undefined
+  handled: boolean
+  reply: string
+} {
+  const none = { memory, tasks, pending, handled: false, reply: '' }
+  if (!pending || pending.candidates.length === 0) return none
+  const live = pending.candidates.filter((candidate) =>
+    tasks.some((task) => task.id === candidate.id && task.kind === candidate.kind && task.prompt === candidate.prompt)
+  )
+  if (isConfirmForgetQuery(text)) {
+    if (live.length === 1) {
+      const applied = applyForgetTaskCancel(memory, tasks, live, pending.utterance, now)
+      return { ...applied, pending: undefined, handled: true }
+    }
+    if (live.length === 0) {
+      return {
+        memory,
+        tasks,
+        pending: undefined,
+        handled: true,
+        reply: cancelMissReply(pending.kind, undefined)
+      }
+    }
+    return {
+      memory,
+      tasks,
+      pending: { ...pending, candidates: live },
+      handled: true,
+      reply: forgetTaskConfirmPrompt(live, now, pending.kind)
+    }
+  }
+  if (isRejectForgetQuery(text)) {
+    return {
+      memory,
+      tasks,
+      pending: undefined,
+      handled: true,
+      reply: 'Kept, Operator. Nothing was cancelled.'
+    }
+  }
+  const picked = pickPendingTasks(text, live)
+  if (picked.length === 1) {
+    const applied = applyForgetTaskCancel(memory, tasks, picked, pending.utterance, now)
+    return { ...applied, pending: undefined, handled: true }
+  }
+  if (picked.length > 1) {
+    return {
+      memory,
+      tasks,
+      pending: { ...pending, candidates: picked },
+      handled: true,
+      reply: forgetTaskConfirmPrompt(picked, now, pending.kind)
+    }
+  }
+  return none
+}
+
 export function handleHabitatTurn(input: HabitatTurnInput): HabitatTurn {
   const text = input.text.trim()
   const memory = input.memory
@@ -953,14 +1096,32 @@ export function handleHabitatTurn(input: HabitatTurnInput): HabitatTurn {
     // A different command drops the pending confirm and is handled below (nothing was forgotten).
   }
 
+  if (input.pendingTaskCancel && input.pendingTaskCancel.candidates.length > 0) {
+    const confirm = handleTaskCancelConfirmTurn(text, memory, tasks, input.pendingTaskCancel, now)
+    if (confirm.handled) {
+      return {
+        handled: true,
+        memory: confirm.memory,
+        tasks: confirm.tasks,
+        reply: confirm.reply,
+        pendingForget: undefined,
+        pendingTaskCancel: confirm.pending
+      }
+    }
+    // A different command drops the pending task-cancel confirm (nothing was cancelled).
+  }
+
   if (isUndoForgetQuery(text)) {
     const undone = undoLastForget(memory, now)
+    const existing = new Set(tasks.map((task) => task.id))
+    const restoredTasks = undone.restoredTasks.filter((task) => !existing.has(task.id))
     return {
       handled: true,
       memory: undone.memory,
-      tasks,
-      reply: undoForgetReply(undone.restored),
-      pendingForget: undefined
+      tasks: restoredTasks.length > 0 ? [...tasks, ...restoredTasks].sort((a, b) => a.dueAt - b.dueAt) : tasks,
+      reply: undoForgetReply(undone.restored, undone.restoredTasks),
+      pendingForget: undefined,
+      pendingTaskCancel: undefined
     }
   }
 
@@ -1034,7 +1195,18 @@ export function handleHabitatTurn(input: HabitatTurnInput): HabitatTurn {
         handled: true,
         memory,
         tasks,
-        reply: cancelMissReply(kind, needle)
+        reply: cancelMissReply(kind, needle),
+        pendingTaskCancel: undefined
+      }
+    }
+    if (isForgetTaskQuery(text) && isGenericForgetTaskQuery(text)) {
+      return {
+        handled: true,
+        memory,
+        tasks,
+        reply: forgetTaskConfirmPrompt(matches, now, kind),
+        pendingForget: undefined,
+        pendingTaskCancel: { kind, candidates: matches, utterance: text }
       }
     }
     if (wantsCancelAll(text)) {
@@ -1047,6 +1219,25 @@ export function handleHabitatTurn(input: HabitatTurnInput): HabitatTurn {
       }
     }
     const target = matches[0]
+    if (!target) {
+      return {
+        handled: true,
+        memory,
+        tasks,
+        reply: cancelMissReply(kind, needle)
+      }
+    }
+    if (isForgetTaskQuery(text)) {
+      const applied = applyForgetTaskCancel(memory, tasks, [target], text, now)
+      return {
+        handled: true,
+        memory: applied.memory,
+        tasks: applied.tasks,
+        reply: applied.reply,
+        pendingForget: undefined,
+        pendingTaskCancel: undefined
+      }
+    }
     return {
       handled: true,
       memory,

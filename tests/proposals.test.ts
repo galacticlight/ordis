@@ -193,7 +193,7 @@ describe('main wiring (source guard; Electron not launched)', () => {
     const sites = lines.flatMap((l, i) => (l.includes('saveMemory(memory)') ? [i] : []))
     for (const i of sites) {
       const ctx = lines.slice(Math.max(0, i - 6), i + 1).join('\n')
-      expect(ctx).toMatch(/habitat\.handled|proposalTurn\.memoryChanged|forgetTurn\.memoryChanged|result\.applied|function persist/)
+      expect(ctx).toMatch(/habitat\.handled|proposalTurn\.memoryChanged|forgetTurn\.memoryChanged|cancelTurn\.handled|result\.applied|function persist/)
     }
     expect(sites.length).toBeGreaterThan(0)
   })
