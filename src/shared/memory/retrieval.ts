@@ -165,13 +165,44 @@ export function cosine(a: readonly number[], b: readonly number[]): number {
   return na === 0 || nb === 0 ? 0 : dot / Math.sqrt(na * nb)
 }
 
+/**
+ * Abstain floor for the embedding path (tuned on recall.v1, the tuning set; see docs/memory-v2.md 9.2):
+ * when the best cosine is less than EMBED_ABSTAIN_Z standard deviations above the mean cosine over all
+ * items, nothing is returned ("not in memory"). Raw top-1 cosine did not separate abstain from answerable.
+ */
+export const EMBED_ABSTAIN_Z = 2.65
+/**
+ * The largest possible top-1 z-score over n items is sqrt(n - 1), so with fewer than ~9 items a 2.65
+ * floor would always abstain. The floor only applies from this many items up (tuned at n = 55).
+ */
+export const EMBED_ABSTAIN_MIN_ITEMS = 20
+
+export interface AbstainFloor {
+  /** Embedding path: minimum z-score of the top cosine over all items. null = off. */
+  embedZ?: number | null
+  /** Keyword path: minimum top-1 BM25 score. null/undefined = off (BM25 already returns nothing on zero overlap). */
+  bm25Top1?: number | null
+}
+
+export function topZ(scores: readonly number[]): number {
+  if (scores.length < 2) return Infinity
+  const mean = scores.reduce((a, b) => a + b, 0) / scores.length
+  const sd = Math.sqrt(scores.reduce((a, b) => a + (b - mean) ** 2, 0) / scores.length)
+  return sd === 0 ? 0 : (Math.max(...scores) - mean) / sd
+}
+
 export async function retrieve(
   query: string,
   items: readonly MemoryItem[],
-  opts: { k?: number; embedder?: Embedder | null; recency?: boolean } = {}
+  opts: { k?: number; embedder?: Embedder | null; recency?: boolean; floor?: AbstainFloor } = {}
 ): Promise<Retrieved> {
   const k = opts.k ?? 5
-  const keyword = () => rankMemories(query, items, k, { recency: opts.recency })
+  const embedZ = opts.floor?.embedZ === undefined ? EMBED_ABSTAIN_Z : opts.floor.embedZ
+  const keyword = () => {
+    const ranked = rankMemories(query, items, k, { recency: opts.recency })
+    const min = opts.floor?.bm25Top1
+    return typeof min === 'number' && (ranked[0]?.score ?? 0) < min ? [] : ranked
+  }
   if (!opts.embedder) return { method: 'bm25', items: keyword(), fallbackReason: 'no embedder' }
   try {
     const vecs = await opts.embedder.embed([query, ...items.map((i) => i.text)])
@@ -180,6 +211,8 @@ export async function retrieve(
     const ranked = items
       .map((item, i) => ({ item, score: cosine(qv, iv[i]) }))
       .sort((a, b) => b.score - a.score)
+    const floorOn = typeof embedZ === 'number' && ranked.length >= EMBED_ABSTAIN_MIN_ITEMS
+    if (floorOn && topZ(ranked.map((r) => r.score)) < (embedZ as number)) return { method: 'embedding', items: [] }
     const top = opts.recency === false ? ranked.slice(0, k) : preferNewer(ranked.slice(0, k * 2), items).slice(0, k)
     return { method: 'embedding', items: top }
   } catch (error) {
