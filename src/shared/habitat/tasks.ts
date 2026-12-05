@@ -11,6 +11,7 @@ import {
   recallSpeech
 } from '../memory/operatorMemory'
 import { harborLinkCue } from '../harborCue'
+import { isHelpQuery } from './helpQuery'
 
 export const HABITAT_TZ = 'America/Los_Angeles'
 export const MAX_PENDING_TASKS = 20
@@ -854,9 +855,7 @@ function confirmRemember(before: OperatorMemory, after: OperatorMemory): string 
 
 
 
-export function isHelpQuery(text: string): boolean {
-  return /\b(help|what can you do|commands|capabilities|what do you (?:do|offer))\b/i.test(text)
-}
+export { isHelpQuery }
 
 function memoryInventoryLine(memory: OperatorMemory): string {
   const likes = memory.likes.length

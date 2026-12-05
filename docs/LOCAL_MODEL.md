@@ -14,12 +14,16 @@ Code: `src/shared/llm/chain.ts`, `src/shared/llm/localEndpoint.ts`, `src/shared/
 ## Run a local server on the Mac (pick one)
 | Backend | Setting `localBackend` | Default URL | Source |
 |---|---|---|---|
-| llama.cpp `llama-server` | `llamacpp` (default) | `http://127.0.0.1:9931/v1` | `--port` default 9931, llama.cpp tools/server/README.md:195 |
+| llama.cpp `llama-server` | `llamacpp` (default) | `http://127.0.0.1:9931/v1` | Ordis dials 9931 and the command below passes `--port 9931`. Upstream's default became 9931 only in llama.cpp PR #30159 (merged 2026-10-09; `common/common.h:653`, `tools/server/README.md:195` on master). Builds before that default to 8080 (`common/common.h` at tags b4000 and b6000), so always pass `--port` |
 | MLX-LM `mlx_lm.server` | `mlx` | `http://127.0.0.1:8080/v1` | mlx_lm/SERVER.md:23 |
 | Ollama | `ollama` | `http://127.0.0.1:11434/v1` | ollama docs/api/openai-compatibility.mdx:51 |
 
-Example (16 GB M1 default profile): `llama-server -hf ggml-org/Qwen3.5-4B-GGUF --host 127.0.0.1 -c 8192 --jinja`, or `ollama pull qwen3.5:4b`.
+Example (16 GB M1 default profile):
+- llama.cpp: `llama-server -hf ggml-org/Qwen3.5-4B-GGUF --host 127.0.0.1 --port 9931 -c 8192 --jinja`
+- Ollama: start the server first, either `ollama serve` in a terminal or by keeping the Ollama app running (it serves on 11434), then `ollama pull qwen3.5:4b`.
+
 Bind to `127.0.0.1`, not `0.0.0.0`.
+Port collision: MLX-LM uses 8080 by default and so did llama-server before PR #30159. Ordis keeps llama.cpp on 9931 (with the explicit `--port 9931`) so the two never fight over 8080; if you run both, give each its own port and set `ORDIS_LOCAL_BASE_URL` for the one you pick.
 
 Tool calls (G2) need `--jinja`. The llama.cpp server README section "Tool call support" (POST `/v1/chat/completions`) says: "OpenAI-style function calling is supported with the `--jinja` flag (and may require a `--chat-template-file` override to get the right tool-use compatible Jinja template; worst case, `--chat-template chatml` may also work)." (tools/server/README.md:1541-1543, copy in `/workspace/ordis-research/local-inference/refs/llama-server-README.md`). The same README's flag table currently lists `--jinja` as default: enabled (line 240). Pass `--jinja` explicitly so a default change would not silently drop tool parsing. The Anthropic Messages section of the same README also says "Tool use requires `--jinja` flag" (line 1851).
 

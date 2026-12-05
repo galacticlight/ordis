@@ -108,7 +108,9 @@ export function canonicalReply(operatorText: string): string | null {
 }
 
 export function offlineReply(operatorText: string, config: EngineConfig): string {
-  return guardOutgoing(pickFallback(operatorText, config.random))
+  return guardOutgoing(
+    pickFallback(operatorText, config.random, { linked: looksLikeApiConfigured(config.apiKey, config.apiBaseUrl) })
+  )
 }
 
 export function shouldUseOffline(config: EngineConfig): boolean {

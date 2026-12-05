@@ -47,6 +47,8 @@ import { PlaintextKeyRefused } from '../shared/secrets'
 import { cancelTtsQueue, enqueueSynthesize, primePackagedEspeakEnv, ttsAvailable } from './tts'
 import { startOsPlayback } from './playback'
 import { createTaskClock, formatFireLine, handleHabitatTurn } from '../shared/habitat/tasks'
+import { answerClockQuery } from '../shared/habitat/clockQuery'
+import { persistSetupNoticeSeen, setupNoticeText, shouldShowSetupNotice } from '../shared/setupNotice'
 import { setKokoroCache, warmupKokoro } from './kokoro'
 import { canSpeak, consumeGreeting, createVoiceGate, unlock } from '../shared/audio/voiceGate'
 import { isHabitatRequestAllowed, overlayContentSecurityPolicy, type HabitatAllowOrigins } from '../shared/security/habitatRequest'
@@ -72,6 +74,7 @@ let hitHover = false
 let hoverArmed = true
 let cursorPoll: ReturnType<typeof setInterval> | null = null
 let pendingGreeting = ''
+let setupNoticePending = false
 const voiceGate = createVoiceGate()
 
 function packagedResources(): string | undefined {
@@ -228,6 +231,25 @@ function speakGreetingIfDue(): void {
   speak(pendingGreeting)
 }
 
+/** The notice counts as shown once the Operator wakes the overlay (the caption is hidden while it idles). */
+function markSetupNoticeSeen(): void {
+  if (!setupNoticePending) return
+  setupNoticePending = false
+  settings = { ...settings, setupNoticeShown: true }
+  persistSetupNoticeSeen(persist, (message, error) => console.error(message, error))
+}
+
+/** First launch with no tier: one caption (no speech, no new UI) saying what to set up. */
+async function maybeShowSetupNotice(): Promise<void> {
+  if (settings.setupNoticeShown || settings.apiKey.trim() || !settings.captionsEnabled) return
+  const localReachable = settings.localEnabled
+    ? (await probeLocal(resolveLocalBaseUrl(settings.localBackend, settings.localBaseUrl))).ok
+    : false
+  if (!shouldShowSetupNotice({ shown: settings.setupNoticeShown, hasApiKey: Boolean(settings.apiKey.trim()), localEnabled: settings.localEnabled, localReachable })) return
+  setupNoticePending = true
+  sendOverlay('ordis:chunk', { type: 'done', value: setupNoticeText() })
+}
+
 function setInteractive(next: boolean, opts?: { skipGreeting?: boolean }): void {
   if (interactive && !next) hoverArmed = false
   interactive = next
@@ -235,6 +257,7 @@ function setInteractive(next: boolean, opts?: { skipGreeting?: boolean }): void 
   applyClickThrough()
   sendOverlay('ordis:interactive', interactive)
   if (next) {
+    markSetupNoticeSeen()
     unlock(voiceGate)
     if (!opts?.skipGreeting) speakGreetingIfDue()
     if (overlay && !overlay.isDestroyed()) {
@@ -455,6 +478,20 @@ async function runChat(text: string): Promise<void> {
     setPendingProposals(proposalTurn.pending)
     history.push(newMessage('operator', trimmed))
     const full = guardOutgoing(proposalTurn.reply)
+    sendOverlay('ordis:status', 'speaking')
+    for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
+    speak(full)
+    history.push(newMessage('ordis', full))
+    history = capHistory(history)
+    persist()
+    sendOverlay('ordis:status', 'idle')
+    return
+  }
+  // Local time/date: answered from the system clock and locale, before the habitat router, the model and the offline path.
+  const clockReply = answerClockQuery(trimmed)
+  if (clockReply) {
+    history.push(newMessage('operator', trimmed))
+    const full = guardOutgoing(clockReply)
     sendOverlay('ordis:status', 'speaking')
     for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
     speak(full)
@@ -741,6 +778,7 @@ function registerIpc(): void {
     sendOverlay('ordis:settings', toPublicSettings(settings))
     habitatClock.restore(loadTasks())
     speakGreetingIfDue()
+    void maybeShowSetupNotice()
   })
   ipcMain.handle('app:quit', () => app.quit())
   const fromOverlay = (sender: Electron.WebContents): boolean =>
