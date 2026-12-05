@@ -215,7 +215,7 @@ k=3). The shipped prompt uses k=5.
   0644 memory.json or `memory.v1.bak.json` is chmod'd to 0600 on load and on migration; the same tightening
   applies to history.json, proposals.json, memory-vectors.json, and their `.corrupt-*` sidecars
   (`src/main/privateFile.ts`). tasks.json is also written 0600 now and tightened on load.
-- **Degraded mode (Principal QA F1, `docs` addendum):** if the pre-migration copy or the final v2 write fails,
+- **Degraded mode (Principal QA F1):** if the pre-migration copy or the final v2 write fails,
   `loadMemoryGuarded` (`src/main/memoryMigration.ts`) never throws: it returns the upgraded memory in RAM,
   logs one line, and sets `memoryDegraded`; `saveMemory` then skips writing memory.json for the session so a
   v1 file is never overwritten without a copy. Consequence (by design, flagged): memories added in a degraded
