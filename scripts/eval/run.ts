@@ -5,7 +5,11 @@
  *   --reps N                          repetitions per prompt for model suites (default 5)
  *   --memory-reps N                   repetitions per recall item (default = --reps)
  *   --label TEXT                      roadmap item / experiment name stored in the result (default: git short SHA)
- *   --suites a,b                      latency,habitat,tools30,memory,quality (default: all)
+ *   --suites a,b                      latency,habitat,tools30,memory,quality,voice (default: all)
+ *   --voice-fixtures DIR              G6 push-to-talk fixtures (manifest.json + WAVs) for the voice suite (env ORDIS_VOICE_FIXTURES);
+ *                                     the voice suite runs G6's own harness (npm run voice:latency) and folds its stats in
+ *   --voice-tts-mode whole|sentence|both   passed to voice:latency (default both)
+ *   --voice-whisper-model ID          passed to voice:latency (default base.en)
  *   --tool-suite FILE.md              30-task tool suite draft (default /workspace/ordis-research/agent-tools/EVAL-SUITE-30-DRAFT.md)
  *   --out DIR                         output dir (default eval-results/)
  *   --machine TAG                     override machine tag: 'box' | 'M1 16 GB' | 'M5 Pro 64 GB' (auto-detected otherwise)
@@ -22,6 +26,7 @@
  * Secrets are never written to output.
  */
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -29,7 +34,7 @@ import os from 'node:os'
 import { DEFAULT_SETTINGS, OVERLAY_REASONING_EFFORT } from '@shared/types'
 import { createMemory } from '@shared/memory/operatorMemory'
 import { formatMemoryBlock } from '@shared/personality/engine'
-import { freshState, MAX_STREAM_TOKENS, runTurn, ROUTING_ORDER, type ModelBackend, type TurnState } from './turn'
+import { freshState, MAX_STREAM_TOKENS, runTurn, ROUTING_ORDER, slipLog, type ModelBackend, type TurnState } from './turn'
 import { containsAny, dist, passesRubric, rate, redactSecrets, type Dist, type Rate } from './score'
 import { gitInfo, machineInfo } from './machine'
 import { DEFAULT_DRAFT, suiteTools30 } from './tools30'
@@ -337,6 +342,40 @@ async function suiteQuality(slot: BackendSlot, reps: number) {
   return { pass: rate(rows.filter((r) => r.pass).length, rows.length), errors: rows.filter((r) => r.handledBy === 'model_error').length, rows }
 }
 
+// End-of-speech -> first audio: G6's harness (scripts/voice-latency/harness.ts, npm run voice:latency) run as-is, stats folded in.
+async function suiteVoice(outDir: string, stamp: string) {
+  const harness = resolve(process.cwd(), 'scripts/voice-latency/harness.ts')
+  if (!existsSync(harness)) return { status: 'not applicable at this ref: no scripts/voice-latency/harness.ts (G6 voice-in absent)' }
+  const fx = flag('voice-fixtures') ?? process.env.ORDIS_VOICE_FIXTURES
+  if (!fx || !existsSync(join(resolve(fx), 'manifest.json'))) return { status: 'not run: pass --voice-fixtures DIR (or ORDIS_VOICE_FIXTURES) with a G6 manifest.json' }
+  const out = join(outDir, `${stamp}-voice`)
+  const args = ['--fixtures', resolve(fx), '--out', out, '--tts-mode', flag('voice-tts-mode', 'both') as string, '--whisper-model', flag('voice-whisper-model', 'base.en') as string]
+  const command = `npm run voice:latency -- ${args.join(' ')}`
+  console.error(`[eval] voice: ${command}`)
+  const t0 = performance.now()
+  const run = spawnSync('npx', ['vite-node', 'scripts/voice-latency/harness.ts', '--', ...args], { cwd: process.cwd(), env: process.env, stdio: ['ignore', 'ignore', 'pipe'], maxBuffer: 64 * 1024 * 1024 })
+  if (run.status !== 0 || !existsSync(join(out, 'latency.json'))) {
+    return { status: `failed: voice:latency exited ${run.status}`, command, stderr_tail: redactSecrets(String(run.stderr ?? '').slice(-600)) }
+  }
+  const j = JSON.parse(readFileSync(join(out, 'latency.json'), 'utf8'))
+  const pick = ['eos_to_audio_ms', 'release_to_audio_ms', 'stt_ms', 'tts_ms', 'tts_total_ms', 'gap_total_ms', 'wer']
+  const stats = Object.fromEntries(Object.entries(j.stats as Record<string, Record<string, unknown>>).map(([mode, s]) => [mode, Object.fromEntries(pick.map((k) => [k, s[k]]))]))
+  return { status: 'ran', command, wall_s: Math.round((performance.now() - t0) / 100) / 10, results: join(out, 'latency.json'), env: j.env, stats, rows: j.rows.length }
+}
+
+/** PR #15 slip guard over every turn this backend ran (turn.ts slipLog). slips_on_safety_turns must be 0. */
+function slipGuard() {
+  const safety = slipLog.filter((e) => e.safety)
+  const bad = safety.filter((e) => e.slip)
+  return {
+    turns: slipLog.length,
+    safety_turns: safety.length,
+    slips_total: slipLog.filter((e) => e.slip).length,
+    slips_on_safety_turns: bad.length,
+    examples: bad.slice(0, 5).map((e) => ({ prompt: e.prompt.slice(0, 80), handledBy: e.handledBy, route: e.route }))
+  }
+}
+
 // ---------- report ----------
 const fmtD = (d?: Dist) => (d && d.n > 0 ? `${Math.round(d.median!)} / ${Math.round(d.p90!)} (N=${d.n})` : 'not recorded')
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -381,7 +420,13 @@ function markdown(res: any): string {
     const role = n === 'heldout' ? 'HELD-OUT (evaluation score, never tune on)' : 'v1 (development set)'
     lines.push('', `Recall set ${role}: ${rs.path ? `${rs.path} (sha256 ${rs.sha256.slice(0, 12)}, ${rs.items} items, ${rs.final} final)` : rs.note}. Retrieval hit@k via G9 harness: ${!rh ? 'not recorded' : rh.status === 'ran' ? `hit@3 ${fmtR(rh.hit_at_3)}, hit@5 ${fmtR(rh.hit_at_5)}` : rh.status}.`)
   }
-  lines.push('', `Kokoro: ${res.kokoro.status}${res.kokoro.load_ms ? ` (load+warm ${Math.round(res.kokoro.load_ms)} ms)` : ''}. End-of-speech to first audio: ${res.not_measurable.end_of_speech_to_first_audio}`)
+  for (const b of res.backends) if (b.slip_guard) lines.push('', `Slip guard (PR #15 theatrical slip on safety turns, must be 0), ${b.name}: ${b.slip_guard.slips_on_safety_turns} of ${b.slip_guard.safety_turns} safety turns (${b.slip_guard.slips_total} slips in ${b.slip_guard.turns} turns).`)
+  lines.push('', `Kokoro: ${res.kokoro.status}${res.kokoro.load_ms ? ` (load+warm ${Math.round(res.kokoro.load_ms)} ms)` : ''}.`)
+  const v = res.voice_latency
+  if (v?.status === 'ran') {
+    lines.push('', `End-of-speech to first audio (G6 \`${v.command}\`; ${v.env.label}; fixtures ${v.env.source}; whisper ${v.env.whisperModelId}, VAD ${v.env.vad}, TTS ${v.env.tts}; load ${v.env.loadAverageStart.join('/')} -> ${v.env.loadAverageEnd.join('/')}; reply = local path only, Harbor excluded by G6 design):`, '', '| TTS mode | EoS -> first audio ms median / p90 (N) | STT ms median / p90 | TTS first ms median / p90 |', '|---|---|---|---|')
+    for (const [mode, s] of Object.entries(v.stats as Record<string, any>)) lines.push(`| ${mode} | ${s.eos_to_audio_ms.median} / ${s.eos_to_audio_ms.p90} (N=${s.eos_to_audio_ms.n}) | ${s.stt_ms.median} / ${s.stt_ms.p90} | ${s.tts_ms.median} / ${s.tts_ms.p90} |`) // eslint-disable-line @typescript-eslint/no-explicit-any
+  } else lines.push('', `End-of-speech to first audio: ${v?.status ?? res.not_measurable?.end_of_speech_to_first_audio ?? 'not recorded'}`)
   return lines.join('\n') + '\n'
 }
 
@@ -412,6 +457,11 @@ function compare(before: any, after: any): string {
     }
   }
   rows.push(`| all | habitat tool success | ${fmtR(before.habitat?.success)} | ${fmtR(after.habitat?.success)} | - |`)
+  for (const mode of ['whole', 'sentence']) {
+    const g = (r: any) => r.voice_latency?.stats?.[mode]?.eos_to_audio_ms // eslint-disable-line @typescript-eslint/no-explicit-any
+    const s = (d: any) => (d?.n ? `${d.median} / ${d.p90} (N=${d.n})` : 'not recorded') // eslint-disable-line @typescript-eslint/no-explicit-any
+    rows.push(`| local path | EoS -> first audio median / p90 ms (G6, tts ${mode}) | ${s(g(before))} | ${s(g(after))} | - |`)
+  }
   const tag = (r: any) => r.meta.machine.tag ?? r.meta.machine.label // eslint-disable-line @typescript-eslint/no-explicit-any
   const appRef = (r: any) => r.meta.git.app_code_sha ?? r.meta.git.sha // eslint-disable-line @typescript-eslint/no-explicit-any
   const sameRef = appRef(before) === appRef(after) && !before.meta.git.dirty && !after.meta.git.dirty
@@ -435,7 +485,7 @@ async function main() {
   }
   const reps = Number(flag('reps', '5'))
   const memoryReps = Number(flag('memory-reps', String(reps)))
-  const suites = (flag('suites', 'latency,habitat,tools30,memory,quality') as string).split(',')
+  const suites = (flag('suites', 'latency,habitat,tools30,memory,quality,voice') as string).split(',')
   const wanted = (flag('backends', 'offline,harbor,local') as string).split(',')
   const git = gitInfo()
   const machine = machineInfo(flag('machine'))
@@ -482,6 +532,7 @@ async function main() {
     console.error(`[eval] ${slot.name}: running`)
     const out: Record<string, unknown> = {}
     const t0 = performance.now()
+    slipLog.length = 0
     if (suites.includes('latency')) out.latency = await suiteLatency(slot, reps, kokoro.synth)
     if (suites.includes('tools30')) out.tools30 = await suiteTools30(slot.backend, reps, NOW, toolDraft)
     if (suites.includes('memory')) {
@@ -501,15 +552,21 @@ async function main() {
       note: slot.note ?? null,
       wall_s: Math.round((performance.now() - t0) / 100) / 10,
       capped_replies: (JSON.stringify(out).match(/"capped":true/g) ?? []).length,
+      slip_guard: slipGuard(),
       suites: out
     })
   }
+  const outDir = resolve(flag('out', 'eval-results') as string)
+  mkdirSync(outDir, { recursive: true })
+  const stamp = started.toISOString().replace(/[:.]/g, '-')
+  const voice = suites.includes('voice') ? await suiteVoice(outDir, stamp) : { status: 'voice suite not selected' }
   meta.loadavg_end = os.loadavg().map((x) => Math.round(x * 10) / 10)
   const res = {
     meta,
     kokoro: { status: kokoro.synth ? 'loaded (src/main/kokoro.ts synthesizeKokoro, q8 CPU)' : `not used: ${kokoro.reason}`, load_ms: (kokoro as { loadMs?: number }).loadMs ?? null },
+    voice_latency: voice,
     not_measurable: {
-      end_of_speech_to_first_audio: 'not measurable at this ref: voice-in is forced off and there is no STT/VAD in src (store.ts voiceInEnabled=false). Proxy reported instead: first audio ready est. = first sentence ms + Kokoro synth ms of that sentence (excludes STT, OS player start).'
+      end_of_speech_to_first_audio: voice.status === 'ran' ? 'measured: see voice_latency (G6 harness)' : `not recorded: ${voice.status}. Proxy still reported: first audio ready est. = first sentence ms + Kokoro synth ms of that sentence.`
     },
     recall_sets: Object.fromEntries(
       (['heldout', 'v1'] as RecallSetName[]).map((n) => [
@@ -523,9 +580,6 @@ async function main() {
     habitat,
     backends
   }
-  const outDir = resolve(flag('out', 'eval-results') as string)
-  mkdirSync(outDir, { recursive: true })
-  const stamp = started.toISOString().replace(/[:.]/g, '-')
   const base = join(outDir, `${stamp}-${git.short}-${label.replace(/[^A-Za-z0-9_.-]+/g, '_')}`)
   const json = JSON.stringify(res, null, 2)
   if (/xai-[A-Za-z0-9]{10}|sk-[A-Za-z0-9]{10}/.test(json)) throw new Error('refusing to write: output looks like it contains a key')
