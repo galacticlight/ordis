@@ -52,7 +52,14 @@ import { startOsPlayback } from './playback'
 import { applySlipGlitch, cephalonEffectActive, clampCephalonIntensity } from '../shared/audio/cephalonVoice'
 import type { PlayHandle, SpeechPcm } from '../shared/voice/speechQueue'
 import { handleForgetConfirmTurn, type PendingForgetConfirm } from '../shared/memory/operatorMemory'
-import { createTaskClock, formatFireLine, handleHabitatTurn, handleTaskCancelConfirmTurn, type PendingTaskCancel } from '../shared/habitat/tasks'
+import {
+  createTaskClock,
+  formatFireLine,
+  handleHabitatTurn,
+  handleTaskCancelConfirmTurn,
+  isPendingTaskCancelActive,
+  type PendingTaskCancel
+} from '../shared/habitat/tasks'
 import { answerClockQuery } from '../shared/habitat/clockQuery'
 import { persistSetupNoticeSeen, setupNoticeText, shouldShowSetupNotice } from '../shared/setupNotice'
 import { setKokoroCache, warmupKokoro } from './kokoro'
@@ -576,7 +583,8 @@ async function runChat(text: string): Promise<void> {
     // A different command drops the pending forget confirm (nothing was deleted).
     pendingForget = undefined
   }
-  if (pendingTaskCancel && pendingTaskCancel.candidates.length > 0) {
+  // Expired confirms are not active, so a late "yes" is routed as a fresh command (QA PR #13 N-1).
+  if (isPendingTaskCancelActive(pendingTaskCancel, Date.now())) {
     const cancelTurn = handleTaskCancelConfirmTurn(
       trimmed,
       memory,
