@@ -30,6 +30,7 @@ import {
   clearHistory,
   loadHistory,
   loadMemory,
+  degradedDataFiles,
   memoryDegradedReason,
   loadProposals,
   loadSettings,
@@ -838,8 +839,10 @@ function registerIpc(): void {
     clearConversationHistory()
     return { ok: true }
   })
-  ipcMain.handle('memory:status', (e): { degraded: string | null } => ({
-    degraded: fromSettings(e.sender) ? memoryDegradedReason() : null
+  ipcMain.handle('memory:status', (e): { degraded: string | null; files: string[] } => ({
+    degraded: fromSettings(e.sender) ? memoryDegradedReason() : null,
+    // Other data files that are corrupt and could not be moved or copied aside (RAM-only this session).
+    files: fromSettings(e.sender) ? degradedDataFiles() : []
   }))
   ipcMain.handle('proposals:list', (e): MemoryProposal[] => (fromSettings(e.sender) ? pendingProposals : []))
   ipcMain.handle('proposals:confirm', (e, id: string): MemoryProposal[] => {

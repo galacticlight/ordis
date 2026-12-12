@@ -4,16 +4,16 @@ import { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { writeFileAtomic } from './atomicWrite'
 import { ensurePrivateFileAndSidecars, PRIVATE_FILE_MODE } from './privateFile'
-import { readOrQuarantine } from './quarantineCorrupt'
-import { clearHistoryFile, loadHistoryFile, saveHistoryFile } from './historyStore'
-import { loadProposalsFile, saveProposalsFile } from './proposalsStore'
+import { readOrQuarantineChecked } from './quarantineCorrupt'
+import { clearHistoryFile, historyDegraded, loadHistoryFile, saveHistoryFile } from './historyStore'
+import { loadProposalsFile, proposalsDegraded, saveProposalsFile } from './proposalsStore'
 import {
   loadMemoryGuarded,
   newMemoryDiskState,
   PRE_V2_BACKUP_NAME,
   type MemoryDegradedReason
 } from './memoryMigration'
-import { loadVectorCache, saveVectorCache, syncVectorCache, type ModelSignature } from './vectorCache'
+import { loadVectorCache, saveVectorCache, vectorCacheDegraded, syncVectorCache, type ModelSignature } from './vectorCache'
 import { itemsFromMemory, type Embedder } from '../shared/memory/retrieval'
 import type { MemoryProposal } from '../shared/memory/proposals'
 import {
@@ -177,6 +177,18 @@ export function memoryDegradedReason(): MemoryDegradedReason | null {
   return memoryDiskState.degraded
 }
 
+/** Files other than memory.json that are corrupt and could not be moved or copied aside (RAM-only this session). */
+export type DegradedDataFile = 'history.json' | 'proposals.json' | 'tasks.json' | 'memory-vectors.json'
+
+export function degradedDataFiles(): DegradedDataFile[] {
+  const out: DegradedDataFile[] = []
+  if (historyDegraded()) out.push('history.json')
+  if (proposalsDegraded()) out.push('proposals.json')
+  if (tasksDegraded) out.push('tasks.json')
+  if (vectorCacheDegraded()) out.push('memory-vectors.json')
+  return out
+}
+
 function vectorCacheFile(): string {
   return join(dir(), 'memory-vectors.json')
 }
@@ -217,14 +229,28 @@ function parseTaskDisk(raw: unknown): HabitatTask[] {
   return []
 }
 
+let tasksDegraded = false
+
 export function loadTasks(): HabitatTask[] {
-  const tasks = readOrQuarantine(tasksFile(), (raw) => parseTaskDisk(JSON.parse(raw) as unknown), [])
+  const { value: tasks, unpreserved } = readOrQuarantineChecked(
+    tasksFile(),
+    (raw) => parseTaskDisk(JSON.parse(raw) as unknown),
+    []
+  )
+  // Corrupt and neither renamed nor copied aside: keep tasks RAM-only so the corrupt file survives.
+  tasksDegraded = unpreserved
+  if (unpreserved) {
+    console.error(
+      'Ordis tasks.json is corrupt and could not be moved or copied aside; tasks are in-memory only this session and tasks.json is left untouched'
+    )
+  }
   // tasks.json was 0644 before; tighten an existing file (and any corrupt sidecar) to 0600.
   ensurePrivateFileAndSidecars(tasksFile())
   return tasks
 }
 
 export function saveTasks(tasks: HabitatTask[]): void {
+  if (tasksDegraded) return
   writeFileAtomic(tasksFile(), JSON.stringify(tasks, null, 2), PRIVATE_FILE_MODE)
 }
 
