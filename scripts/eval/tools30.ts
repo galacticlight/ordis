@@ -387,7 +387,7 @@ export async function suiteTools30(backend: ModelBackend | null, reps: number, n
     const byTask = new Map<string, number>()
     for (const r of scored) byTask.set(r.id, (byTask.get(r.id) ?? 0) + (r.pass ? 1 : 0))
     const cats: Record<string, Any> = {}
-    for (const c of ['T', 'M', 'W', 'N', 'R']) {
+    for (const c of ['T', 'M', 'F', 'W', 'N', 'R']) {
       const cr = scored.filter((r) => r.category === c)
       if (cr.length) cats[c] = rate(cr.filter((r) => r.pass).length, cr.length)
     }
