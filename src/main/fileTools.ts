@@ -95,6 +95,9 @@ function fail(error: unknown): { ok: false; content: string } {
   return { ok: false, content: 'Error: the file could not be read.' }
 }
 
+/** Names of the tools createFileTools builds. A turn that ran one of them stores its reply local-only (S6). */
+export const FILE_TOOL_NAMES = ['list_dir', 'read_text_file', 'search_files'] as const
+
 export function createFileTools(options: FileToolOptions): ToolDefinition[] {
   const roots: SandboxRoot[] = resolveRoots(options.roots)
   if (roots.length === 0) return []

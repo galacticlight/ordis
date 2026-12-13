@@ -5,11 +5,11 @@ import { createConfirmBroker } from '@shared/agent/confirmBroker'
 import { CONFIRM_ARM_MS, confirmCaption, confirmKeyDecision } from '@shared/agent/confirmUi'
 
 describe('confirm caption and keys', () => {
-  it('caption states the action and the keys, and truncates long summaries to fit the caption box', () => {
+  it('caption states the action and the keys, and shows a long summary in full (no 90-char cut; caption scrolls)', () => {
     expect(confirmCaption('Set a timer for 5 minutes')).toBe('Confirm: Set a timer for 5 minutes. Enter = yes, Esc = no.')
     const long = confirmCaption('x'.repeat(500))
-    expect(long.length).toBeLessThan(130)
-    expect(long).toContain('…')
+    expect(long).toContain('x'.repeat(500))
+    expect(long).not.toContain('…')
     expect(confirmCaption('a\n\nb   c')).toContain('a b c')
   })
 
@@ -85,7 +85,7 @@ describe('IPC surface (static checks; no Electron integration test exists)', () 
   it('main answers agent:confirm only for the overlay window and only through the broker', () => {
     const main = src('main/index.ts')
     expect(main).toContain("ipcMain.handle('agent:confirm'")
-    expect(main).toContain('event.sender !== overlay.webContents')
+    expect(main).toContain('if (!isTrustedEvent(event, overlay)) return false')
     expect(main).toContain('confirmBroker.resolve(')
     expect((main.match(/ipcMain\.handle\('agent:confirm'/g) ?? []).length).toBe(1)
   })

@@ -11,6 +11,11 @@ export interface ChatMessage {
   role: 'operator' | 'ordis' | 'system'
   content: string
   createdAt: number
+  /**
+   * True when the reply may carry shared-file contents (a local file tool ran that turn). Persisted in history.json;
+   * such turns are replayed only to the local tier, never to Harbor (confinement audit S6, src/shared/llm/localOnly.ts).
+   */
+  localOnly?: boolean
 }
 
 export interface LlmSettings {

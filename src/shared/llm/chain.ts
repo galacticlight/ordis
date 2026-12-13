@@ -23,6 +23,8 @@ import {
 
 export { isLoopback } from './localEndpoint'
 export { LOCAL_REDIRECT_BLOCKED, LOCAL_REDIRECT_ERROR, isRedirectFailure } from './fetchGuard'
+import { checkApiBaseUrl } from './apiBaseUrl'
+import { messagesForTier } from './localOnly'
 import { DEFAULT_LOCAL_PROFILE, LOCAL_PROFILES, parseTokenCap, profileMaxTokens, thinkingOffBody, tokenCapFromEnv, type LocalProfileId } from './localProfiles'
 
 export type ProviderTier = 'local' | 'harbor' | 'offline'
@@ -119,6 +121,7 @@ export function resolveMaxTokens(options: Pick<ChainOptions, 'local' | 'stream' 
 }
 
 export const HARBOR_UNLINKED = 'no Harbor key stored'
+export const HARBOR_BASE_URL_REFUSED = 'Harbor base URL refused'
 
 /**
  * Budget for Harbor's first streamed token before the chain gives up and falls back to the canned
@@ -204,7 +207,8 @@ async function* runAttempt(
     maxTokens: resolveMaxTokens(options),
     reasoningEffort: attempt.reasoningEffort,
     extraBody: attempt.extraBody,
-    messages: options.messages,
+    // Harbor never receives local-only turns (file-derived replies); see localOnly.ts.
+    messages: messagesForTier(attempt.tier, options.messages),
     fetchImpl: options.fetchImpl,
     signal: controller.signal,
     headers: chatHeaders(attempt.apiKey),
@@ -331,7 +335,11 @@ export async function* streamWithFallback(options: ChainOptions): AsyncGenerator
     }
   }
 
-  if (options.harbor.apiKey.trim() && options.harbor.apiBaseUrl.trim()) {
+  const harborBase = options.harbor.apiKey.trim() && options.harbor.apiBaseUrl.trim() ? checkApiBaseUrl(options.harbor.apiBaseUrl) : null
+  if (harborBase && !harborBase.ok) {
+    // Use-time check: the key is never sent to a base URL that fails validation, whatever stored it.
+    skipped.push({ tier: 'harbor', reason: `${HARBOR_BASE_URL_REFUSED}: ${harborBase.reason}` })
+  } else if (harborBase) {
     const outcome = yield* runAttempt(
       {
         tier: 'harbor',
