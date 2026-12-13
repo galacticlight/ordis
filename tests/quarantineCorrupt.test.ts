@@ -92,7 +92,8 @@ describe('readOrQuarantine for memory.json and tasks.json', () => {
     const store = readFileSync(join(process.cwd(), 'src/main/store.ts'), 'utf8')
     // Memory schema v2: loadAndMigrateMemory quarantines corrupt files itself (tests/memorySchemaV2.test.ts).
     expect(store).toContain('loadMemoryGuarded(memoryFile(), join(dir(), PRE_V2_BACKUP_NAME), memoryDiskState')
-    expect(store).toContain('readOrQuarantine(tasksFile(),')
+    // OMRE-2: tasks load through the checked variant, which reports when the corrupt file could not be preserved.
+    expect(store).toMatch(/readOrQuarantineChecked\(\s*tasksFile\(\),/)
     expect(store).not.toMatch(/loadMemory[\s\S]*catch \{\s*return createMemory\(\)/)
     expect(store).not.toMatch(/loadTasks[\s\S]*catch \{\s*return \[\]/)
   })

@@ -29,19 +29,19 @@ describe('isSenderWindow (same rule as main fromOverlay)', () => {
 })
 
 describe('Settings-window IPC handlers validate the sender (source guard)', () => {
-  it('fromSettings is built on isSenderWindow(sender, settingsWin)', () => {
-    expect(main).toContain("import { isSenderWindow } from './ipcSender'")
-    expect(main).toContain('const fromSettings = (sender: Electron.WebContents): boolean => isSenderWindow(sender, settingsWin)')
+  it('fromSettings is built on isTrustedEvent(event, settingsWin) (isSenderWindow + top-level frame)', () => {
+    expect(main).toMatch(/import \{[^}]*\bisTrustedEvent\b[^}]*\} from '\.\/ipcSender'/)
+    expect(main).toContain('const fromSettings = (event: SenderEvent): boolean => isTrustedEvent(event, settingsWin)')
   })
 
   for (const channel of ['history:clear', 'memory:status', 'proposals:list', 'proposals:confirm', 'proposals:reject']) {
-    it(`${channel} checks fromSettings(e.sender) before doing anything`, () => {
+    it(`${channel} checks fromSettings(e) before doing anything`, () => {
       const start = main.indexOf(`ipcMain.handle('${channel}'`)
       expect(start).toBeGreaterThan(-1)
       const next = main.indexOf('ipcMain.handle(', start + 10)
       const body = main.slice(start, next === -1 ? undefined : next)
       expect(body).toMatch(/\(e(, id: string)?\)/)
-      const check = body.indexOf('fromSettings(e.sender)')
+      const check = body.indexOf('fromSettings(e)')
       expect(check).toBeGreaterThan(-1)
       for (const effect of ['clearConversationHistory()', 'confirmProposal(', 'rejectProposal(', 'saveMemory(', 'setPendingProposals(', 'return pendingProposals']) {
         const at = body.indexOf(effect)

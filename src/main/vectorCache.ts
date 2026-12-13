@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { writeFileAtomic } from './atomicWrite'
-import { readOrQuarantine } from './quarantineCorrupt'
+import { readOrQuarantineChecked } from './quarantineCorrupt'
 import { ensurePrivateFileAndSidecars } from './privateFile'
 import type { Embedder } from '../shared/memory/retrieval'
 
@@ -42,13 +42,26 @@ export function parseVectorCache(raw: string): VectorCache {
   return { version: 1, vectors }
 }
 
+let degraded = false
+
+/**
+ * True when memory-vectors.json was corrupt and could neither be renamed nor copied aside. While true,
+ * saveVectorCache skips writes, so the corrupt file is never overwritten. The cache is derived data;
+ * retrieval recomputes vectors in RAM.
+ */
+export function vectorCacheDegraded(): boolean {
+  return degraded
+}
+
 export function loadVectorCache(file: string, now = Date.now()): VectorCache {
-  const cache = readOrQuarantine(file, parseVectorCache, emptyVectorCache(), now)
+  const { value: cache, unpreserved } = readOrQuarantineChecked(file, parseVectorCache, emptyVectorCache(), now)
+  degraded = unpreserved
   ensurePrivateFileAndSidecars(file)
   return cache
 }
 
 export function saveVectorCache(file: string, cache: VectorCache): void {
+  if (degraded) return
   writeFileAtomic(file, JSON.stringify(cache), VECTOR_CACHE_MODE)
 }
 

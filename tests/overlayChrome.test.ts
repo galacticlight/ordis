@@ -43,7 +43,7 @@ describe('overlay chrome on wake', () => {
     expect(open).toBeTruthy()
     expect(open).not.toMatch(/\bunlock\b/)
     expect(open).not.toMatch(/setInteractive\(true\)/)
-    expect(main).toMatch(/overlay:open-settings',\s*\(\) => openSettings\(\)/)
+    expect(main).toMatch(/overlay:open-settings',\s*\(e\) => \{\s*if \(allowed\('overlay:open-settings', e\)\) openSettings\(\)/)
     expect(main).toMatch(/label: 'Settings…',\s*click: \(\) => openSettings\(\)/)
   })
 })

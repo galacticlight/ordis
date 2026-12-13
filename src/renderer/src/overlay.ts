@@ -265,7 +265,7 @@ window.ordis.onConfirm((prompt) => {
   }
   pendingConfirm = { prompt, shownAt: Date.now() }
   // Shown even when captions are off: an unseen prompt would only time out into a denial.
-  writeCaption(confirmCaption(prompt.summary))
+  writeCaption(confirmCaption(prompt.summary, prompt.toolName))
 })
 
 form.addEventListener('submit', (event) => {

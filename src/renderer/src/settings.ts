@@ -223,10 +223,25 @@ testBtn.addEventListener('click', async () => {
 
 void load()
 void refreshProposals()
-void window.ordis.memoryStatus().then(({ degraded }) => {
-  if (!degraded) return
+void window.ordis.memoryStatus().then(({ degraded, files }) => {
+  const others = Array.isArray(files) ? files : []
+  if (!degraded && others.length === 0) return
   const el = document.getElementById('memory-status') as HTMLParagraphElement
-  el.textContent =
-    'Memory is read-only this session: Ordis could not safely upgrade memory.json, so new memories will not be saved until the next start. Your existing file is untouched.'
+  const notes: string[] = []
+  if (degraded === 'quarantine-failed') {
+    notes.push(
+      'Memory is read-only this session: memory.json is damaged and Ordis could not set it aside, so new memories will not be saved until the next start. Your existing file is untouched.'
+    )
+  } else if (degraded) {
+    notes.push(
+      'Memory is read-only this session: Ordis could not safely upgrade memory.json, so new memories will not be saved until the next start. Your existing file is untouched.'
+    )
+  }
+  if (others.length > 0) {
+    notes.push(
+      `Read-only this session: ${others.join(', ')} ${others.length === 1 ? 'is' : 'are'} damaged and could not be set aside, so changes to ${others.length === 1 ? 'it' : 'them'} will not be saved until the next start. The existing ${others.length === 1 ? 'file is' : 'files are'} untouched.`
+    )
+  }
+  el.textContent = notes.join(' ')
   el.hidden = false
 })

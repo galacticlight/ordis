@@ -1,3 +1,4 @@
+import { markLocalOnly } from '../llm/localOnly'
 import type { ChatMessage, OperatorMemory, StreamChunk } from '../types'
 import { tokenizeForStream } from '../llm/tokenize'
 import {
@@ -86,10 +87,9 @@ export function composeMessages(
     if (item.role === 'system') {
       continue
     }
-    messages.push({
-      role: item.role === 'operator' ? 'user' : 'assistant',
-      content: item.content
-    })
+    const turn = { role: item.role === 'operator' ? ('user' as const) : ('assistant' as const), content: item.content }
+    // Tagged turns reach the local tier only (chain.ts / turn.ts drop them for Harbor).
+    messages.push(item.localOnly === true ? markLocalOnly(turn) : turn)
   }
   messages.push({ role: 'user', content: latest })
   return messages
