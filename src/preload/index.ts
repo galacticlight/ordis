@@ -8,7 +8,7 @@ export interface OrdisBridge {
   saveSettings: (patch: Partial<PublicSettings> & { apiKey?: string; clearApiKey?: boolean }) => Promise<PublicSettings>
   testConnection: () => Promise<{ ok: boolean; error?: string }>
   clearHistory: () => Promise<{ ok: boolean }>
-  memoryStatus: () => Promise<{ degraded: string | null }>
+  memoryStatus: () => Promise<{ degraded: string | null; files: string[] }>
   listProposals: () => Promise<MemoryProposal[]>
   confirmProposal: (id: string) => Promise<MemoryProposal[]>
   rejectProposal: (id: string) => Promise<MemoryProposal[]>
