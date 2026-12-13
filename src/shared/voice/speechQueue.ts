@@ -60,6 +60,18 @@ interface Item {
   markReady: () => void
 }
 
+/**
+ * Enqueue handle scoped to one reply. It is valid until the queue is cancelled; after that the
+ * reply it belonged to is stale and anything it tries to enqueue is silently dropped, so a late
+ * chunk from an older or cancelled stream cannot speak over a newer one.
+ */
+export interface SpeechStream {
+  /** False once cancel() has run since this stream began. */
+  readonly active: boolean
+  /** Enqueue a sentence for this stream. Returns false (and does nothing) when the stream is stale. */
+  enqueue: (text: string) => boolean
+}
+
 export function concatPcm(parts: readonly SpeechPcm[]): SpeechPcm {
   const first = parts[0]
   if (!first) return { sampleRate: 16_000, pcm: new Int16Array(0) }
@@ -94,6 +106,26 @@ export class SpeechQueue {
   /** Sentences waiting or playing. */
   get size(): number {
     return this.items.length + (this.current ? 1 : 0)
+  }
+
+  /**
+   * Open an enqueue handle bound to the current cancel generation. A cancel() (new reply, barge-in,
+   * voice-out turned off) makes every earlier stream stale.
+   */
+  beginStream(): SpeechStream {
+    const generation = this.epoch
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const self = this
+    return {
+      get active(): boolean {
+        return generation === self.epoch
+      },
+      enqueue: (text: string): boolean => {
+        if (generation !== this.epoch) return false
+        this.enqueue(text)
+        return true
+      }
+    }
   }
 
   enqueue(text: string): void {
@@ -184,6 +216,19 @@ export class SpeechQueue {
     }
   }
 
+  /** Run an observer callback; a throw is reported to onError and never escapes into the player loop. */
+  private safely(fn: () => void): void {
+    try {
+      fn()
+    } catch (error) {
+      try {
+        this.deps.onError?.(error)
+      } catch {
+        // onError must not take down the queue
+      }
+    }
+  }
+
   /** Start or resume the player loop; rejections are logged and the loop can restart. */
 
   private kickPlayer(): void {
@@ -238,14 +283,16 @@ export class SpeechQueue {
         this.turnOpen = true
         const startedAt = this.now()
         const gapMs = firstOfTurn || this.lastPlayEndAt === null ? 0 : Math.max(0, startedAt - this.lastPlayEndAt)
-        this.emitTimings(batch, gapMs)
-        this.deps.onPlay?.({ pcm, sentences: batch.length, firstOfTurn, started: handle !== null })
+        // Register the handle BEFORE any observer runs, so cancel() can always stop the player even
+        // if onTiming/onPlay throws. Observer failures go to onError and must not break the loop.
+        if (handle) this.current = handle
+        this.safely(() => this.emitTimings(batch, gapMs))
+        this.safely(() => this.deps.onPlay?.({ pcm, sentences: batch.length, firstOfTurn, started: handle !== null }))
         if (!handle) {
           this.deps.onSkip?.(head.text, 'no-player')
           this.lastPlayEndAt = this.now()
           continue
         }
-        this.current = handle
         try {
           await handle.done
         } catch (error) {
