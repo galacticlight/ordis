@@ -22,10 +22,14 @@ import { HARBOR_UNLINKED, streamWithFallback, type ChainEvent, type ProviderTier
 import { normalizeLocalSettings, probeLocal, resolveLocalBaseUrl } from '../shared/llm/localEndpoint'
 import { createConfirmBroker } from '../shared/agent/confirmBroker'
 import { CONFIRM_TIMEOUT_MS } from '../shared/agent/confirmUi'
-import { createFileTools } from './fileTools'
+import { createFileTools, FILE_TOOL_NAMES } from './fileTools'
 import { MAX_ROOTS, rejectRoot } from './fileSandbox'
 import { buildToolRegistry, selectChatMode } from '../shared/agent/toolset'
 import { runAgentTurn } from '../shared/agent/turn'
+import type { ToolRunRecord } from '../shared/agent/executor'
+import { turnUsedLocalFiles } from '../shared/llm/localOnly'
+import { checkApiBaseUrl } from '../shared/llm/apiBaseUrl'
+import { createAuditLog, type AuditLog } from './auditLog'
 import {
   clearHistory,
   loadHistory,
@@ -42,7 +46,7 @@ import {
   saveTasks,
   toPublicSettings
 } from './store'
-import { isSenderWindow } from './ipcSender'
+import { IpcSenderRejected, isAllowedSender, isTrustedEvent, type GuardedChannel, type SenderEvent } from './ipcSender'
 import { capHistory } from '../shared/memory/chatHistory'
 import { PlaintextKeyRefused } from '../shared/secrets'
 import { cancelTtsQueue, enqueueSynthesize, primePackagedEspeakEnv, ttsAvailable } from './tts'
@@ -74,6 +78,8 @@ let tray: Tray | null = null
 let settings: AppSettings = { ...DEFAULT_SETTINGS }
 let memory: OperatorMemory = { ...DEFAULT_MEMORY, likes: [], dislikes: [], notes: [], facts: {} }
 let history: ChatMessage[] = []
+/** Security audit log (userData/audit.jsonl, 0600). A no-op until app ready; never throws. */
+let audit: AuditLog = { record: () => undefined }
 let pendingProposals: MemoryProposal[] = []
 let pendingForget: PendingForgetConfirm | undefined
 let pendingTaskCancel: PendingTaskCancel | undefined
@@ -710,6 +716,8 @@ async function runChat(text: string): Promise<void> {
     for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
     speak(full, speech)
   }
+  // Tool runs this turn: audited, and used to keep a file-derived reply out of Harbor's history (S6).
+  const toolRecords: ToolRunRecord[] = []
   try {
     const messages = composeMessages(memory, history.slice(0, -1), trimmed)
     const live = new LiveCaptionGuard()
@@ -763,7 +771,19 @@ async function runChat(text: string): Promise<void> {
           for (const chunk of live.push(text)) sendOverlay('ordis:chunk', chunk)
           speakLiveDelta(live.text, prefix, chunker, speech)
         },
-        onToolStatus: (line) => sendOverlay('ordis:chunk', { type: 'status', value: line })
+        onToolStatus: (line) => sendOverlay('ordis:chunk', { type: 'status', value: line }),
+        onRecord: (record) => {
+          toolRecords.push(record)
+          audit.record({
+            kind: 'tool',
+            name: record.name,
+            effect: record.effect,
+            decision: record.decision,
+            ok: record.ok,
+            ms: record.ms,
+            tier
+          })
+        }
       })
     } else {
       for await (const event of streamWithFallback({ ...chainConfig, messages })) {
@@ -794,7 +814,10 @@ async function runChat(text: string): Promise<void> {
     const message = error instanceof LlmError ? error.message : error instanceof Error ? error.message : 'Vocalizer fault'
     speakCanned(`Operator, the live link failed (${message}). ${offlineReply(trimmed, config)}`)
   }
-  history.push(newMessage('ordis', full))
+  const reply = newMessage('ordis', full)
+  // A reply produced after a shared-file tool ran may paraphrase file contents: replay it to the local tier only.
+  if (turnUsedLocalFiles(toolRecords, FILE_TOOL_NAMES)) reply.localOnly = true
+  history.push(reply)
   history = capHistory(history)
   persist()
   sendOverlay('ordis:status', 'idle')
@@ -817,10 +840,28 @@ function trayIcon(): NativeImage {
 }
 
 function registerIpc(): void {
-  ipcMain.handle('settings:get', (): PublicSettings => toPublicSettings(settings))
-  ipcMain.handle('settings:save', (_e, patch: Partial<PublicSettings> & { apiKey?: string; clearApiKey?: boolean }) => {
+  // Confinement audit 1.3: the 9 channels below had no sender check. Policy per channel: ipcSender.ts IPC_SENDER_POLICY.
+  const allowed = (channel: GuardedChannel, event: SenderEvent): boolean => {
+    if (isAllowedSender(channel, event, { overlay, settings: settingsWin })) return true
+    audit.record({ kind: 'ipc-sender-rejected', channel })
+    return false
+  }
+  ipcMain.handle('settings:get', (e): PublicSettings => {
+    if (!allowed('settings:get', e)) throw new IpcSenderRejected('settings:get')
+    return toPublicSettings(settings)
+  })
+  ipcMain.handle('settings:save', (e, patch: Partial<PublicSettings> & { apiKey?: string; clearApiKey?: boolean }) => {
+    if (!allowed('settings:save', e)) throw new IpcSenderRejected('settings:save')
     const next: AppSettings = { ...settings }
-    if (typeof patch.apiBaseUrl === 'string') next.apiBaseUrl = patch.apiBaseUrl.trim()
+    if (typeof patch.apiBaseUrl === 'string') {
+      // Empty means "use the default"; anything else must pass the Harbor base URL check (the key is sent there).
+      const check = checkApiBaseUrl(patch.apiBaseUrl.trim() || DEFAULT_SETTINGS.apiBaseUrl)
+      if (!check.ok) {
+        audit.record({ kind: 'settings-rejected', field: 'apiBaseUrl', reason: check.reason })
+        throw new Error(`Harbor base URL refused: ${check.reason}.`)
+      }
+      next.apiBaseUrl = check.url
+    }
     if (typeof patch.model === 'string') next.model = patch.model.trim()
     if (typeof patch.temperature === 'number') next.temperature = patch.temperature
     Object.assign(next, normalizeLocalSettings(patch, next))
@@ -860,20 +901,20 @@ function registerIpc(): void {
     return toPublicSettings(settings)
   })
   // history:clear, proposals:* and memory:status are Settings-window controls: same sender rule as fromOverlay.
-  const fromSettings = (sender: Electron.WebContents): boolean => isSenderWindow(sender, settingsWin)
+  const fromSettings = (event: SenderEvent): boolean => isTrustedEvent(event, settingsWin)
   ipcMain.handle('history:clear', (e): { ok: boolean } => {
-    if (!fromSettings(e.sender)) return { ok: false }
+    if (!fromSettings(e)) return { ok: false }
     clearConversationHistory()
     return { ok: true }
   })
   ipcMain.handle('memory:status', (e): { degraded: string | null; files: string[] } => ({
-    degraded: fromSettings(e.sender) ? memoryDegradedReason() : null,
+    degraded: fromSettings(e) ? memoryDegradedReason() : null,
     // Other data files that are corrupt and could not be moved or copied aside (RAM-only this session).
-    files: fromSettings(e.sender) ? degradedDataFiles() : []
+    files: fromSettings(e) ? degradedDataFiles() : []
   }))
-  ipcMain.handle('proposals:list', (e): MemoryProposal[] => (fromSettings(e.sender) ? pendingProposals : []))
+  ipcMain.handle('proposals:list', (e): MemoryProposal[] => (fromSettings(e) ? pendingProposals : []))
   ipcMain.handle('proposals:confirm', (e, id: string): MemoryProposal[] => {
-    if (!fromSettings(e.sender)) return []
+    if (!fromSettings(e)) return []
     const result = confirmProposal({ memory, pending: pendingProposals }, String(id))
     if (result.applied) {
       memory = result.memory
@@ -883,11 +924,14 @@ function registerIpc(): void {
     return pendingProposals
   })
   ipcMain.handle('proposals:reject', (e, id: string): MemoryProposal[] => {
-    if (!fromSettings(e.sender)) return []
+    if (!fromSettings(e)) return []
     setPendingProposals(rejectProposal(pendingProposals, String(id)))
     return pendingProposals
   })
-  ipcMain.handle('settings:test', async () => {
+  ipcMain.handle('settings:test', async (e) => {
+    if (!allowed('settings:test', e)) throw new IpcSenderRejected('settings:test')
+    const base = checkApiBaseUrl(settings.apiBaseUrl)
+    if (settings.apiKey.trim() && !base.ok) return { ok: false, error: `Harbor base URL refused: ${base.reason}.` }
     if (!settings.apiKey.trim() && settings.localEnabled) {
       const local = await probeLocal(resolveLocalBaseUrl(settings.localBackend, settings.localBaseUrl))
       if (local.ok) return { ok: true }
@@ -897,13 +941,13 @@ function registerIpc(): void {
   })
   ipcMain.handle('agent:confirm', (event, confirmId: unknown, approved: unknown): boolean => {
     // Only the overlay window may answer, and only a pending id that main issued (see confirmBroker).
-    if (!overlay || overlay.isDestroyed() || event.sender !== overlay.webContents) return false
+    if (!isTrustedEvent(event, overlay)) return false
     return confirmBroker.resolve(confirmId as string, approved === true)
   })
   // G3 roots: chosen only through this main-process dialog, only from the Settings window; the model and the
   // renderer never supply a path. `settings:save` deliberately ignores agentFileRoots.
   ipcMain.handle('agent:add-root', async (event): Promise<PublicSettings> => {
-    if (!settingsWin || settingsWin.isDestroyed() || event.sender !== settingsWin.webContents) return toPublicSettings(settings)
+    if (!settingsWin || !fromSettings(event)) return toPublicSettings(settings)
     const picked = await dialog.showOpenDialog(settingsWin, {
       title: 'Share a folder with Ordis (read-only, local model only)',
       properties: ['openDirectory']
@@ -925,23 +969,30 @@ function registerIpc(): void {
     return toPublicSettings(settings)
   })
   ipcMain.handle('agent:remove-root', (event, root: unknown): PublicSettings => {
-    if (!settingsWin || settingsWin.isDestroyed() || event.sender !== settingsWin.webContents) return toPublicSettings(settings)
+    if (!fromSettings(event)) return toPublicSettings(settings)
     if (typeof root === 'string' && settings.agentFileRoots.includes(root)) {
       settings = { ...settings, agentFileRoots: settings.agentFileRoots.filter((r) => r !== root) }
       persist()
     }
     return toPublicSettings(settings)
   })
-  ipcMain.handle('chat:send', async (_e, text: string) => {
+  ipcMain.handle('chat:send', async (e, text: string) => {
+    if (!allowed('chat:send', e)) return
     await runChat(String(text ?? ''))
   })
-  ipcMain.handle('overlay:set-interactive', (_e, next: boolean) => setInteractive(Boolean(next)))
-  ipcMain.handle('overlay:hit-hover', (_e, over: boolean) => {
+  ipcMain.handle('overlay:set-interactive', (e, next: boolean) => {
+    if (allowed('overlay:set-interactive', e)) setInteractive(Boolean(next))
+  })
+  ipcMain.handle('overlay:hit-hover', (e, over: boolean) => {
+    if (!allowed('overlay:hit-hover', e)) return
     hitHover = Boolean(over)
     applyClickThrough()
   })
-  ipcMain.handle('overlay:open-settings', () => openSettings())
-  ipcMain.handle('overlay:ready', () => {
+  ipcMain.handle('overlay:open-settings', (e) => {
+    if (allowed('overlay:open-settings', e)) openSettings()
+  })
+  ipcMain.handle('overlay:ready', (e) => {
+    if (!allowed('overlay:ready', e)) return
     const greetingText = greeting()
     pendingGreeting = greetingText
     sendOverlay('ordis:greeting', greetingText)
@@ -953,11 +1004,12 @@ function registerIpc(): void {
     speakGreetingIfDue()
     void maybeShowSetupNotice()
   })
-  ipcMain.handle('app:quit', () => app.quit())
-  const fromOverlay = (sender: Electron.WebContents): boolean =>
-    Boolean(overlay && !overlay.isDestroyed() && sender === overlay.webContents)
+  ipcMain.handle('app:quit', (e) => {
+    if (allowed('app:quit', e)) app.quit()
+  })
+  const fromOverlay = (event: SenderEvent): boolean => isTrustedEvent(event, overlay)
   ipcMain.handle('voice:ptt-start', async (e) => {
-    if (!fromOverlay(e.sender) || !effectiveVoiceIn(settings.voiceInEnabled)) return false
+    if (!fromOverlay(e) || !effectiveVoiceIn(settings.voiceInEnabled)) return false
     if (process.platform === 'darwin') {
       const status = systemPreferences.getMediaAccessStatus('microphone')
       if (status !== 'granted') {
@@ -969,14 +1021,14 @@ function registerIpc(): void {
     return voiceIn.start()
   })
   ipcMain.on('voice:ptt-chunk', (e, chunk: unknown) => {
-    if (fromOverlay(e.sender)) voiceIn.chunk(chunk)
+    if (fromOverlay(e)) voiceIn.chunk(chunk)
   })
   ipcMain.handle('voice:ptt-end', async (e) => {
-    if (!fromOverlay(e.sender)) return
+    if (!fromOverlay(e)) return
     await voiceIn.end()
   })
   ipcMain.handle('voice:ptt-cancel', (e) => {
-    if (fromOverlay(e.sender)) voiceIn.cancel()
+    if (fromOverlay(e)) voiceIn.cancel()
   })
 }
 
@@ -995,6 +1047,7 @@ if (!gotLock) {
     setKokoroCache(join(app.getPath('userData'), 'kokoro'), { appVersion: app.getVersion() })
     primePackagedEspeakEnv()
     warmupKokoro()
+    audit = createAuditLog({ file: join(app.getPath('userData'), 'audit.jsonl'), onError: (m) => console.error(m) })
     registerIpc()
     Menu.setApplicationMenu(null)
     overlay = createOverlay()

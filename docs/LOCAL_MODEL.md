@@ -38,7 +38,7 @@ Tool calls (G2) need `--jinja`. The llama.cpp server README section "Tool call s
 | *(turn cap)* | `ORDIS_MAX_TOKENS` | profile default | Overrides the profile `max_tokens` cap for every turn in this process |
 
 Model pick: `localModel` if set; else the profile model if the server lists it at `/models`; else the first model the server lists.
-Timeouts: `/models` probe 400 ms; local first token 15 s; then fall back. Both are assumptions to be tuned from M1 measurements.
+Timeouts: `/models` probe 400 ms; local first token 15 s; Harbor first token 30 s (was unbounded); then fall back. All are assumptions to be tuned from M1 measurements.
 
 ## Profiles
 | Profile | Model per backend | Status |

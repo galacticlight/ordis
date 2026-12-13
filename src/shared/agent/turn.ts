@@ -11,6 +11,7 @@ import type { ParsedToolCall, WireMessage } from '../llm/toolCalls'
 import { createToolExecutor, type ToolExecutor, type ToolRunRecord } from './executor'
 import { runAgentLoop, type AgentLoopResult } from './loop'
 import type { ToolRegistry } from './registry'
+import { messagesForTier } from '../llm/localOnly'
 
 export interface AgentTurnOptions {
   /** Tier configuration and transport for the G1 chain (local first, Harbor only with a key, then canned). */
@@ -88,7 +89,8 @@ export async function runAgentTurn(options: AgentTurnOptions): Promise<AgentTurn
           // eslint-disable-next-line @typescript-eslint/no-unused-vars
           const { headers: _headers, provider, ...rest } = request
           const specs = useTools ? options.buildRegistry(provider).openAiTools() : []
-          return streamChatEvents({ ...rest, messages, tools: specs })
+          // Harbor never receives local-only turns (file-derived replies from earlier turns); see localOnly.ts.
+          return streamChatEvents({ ...rest, messages: messagesForTier(provider.tier, messages), tools: specs })
         }
       })) {
         if (event.type === 'tier') {

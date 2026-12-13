@@ -21,7 +21,9 @@ function toMessage(raw: unknown): ChatMessage | null {
   if (typeof rec.content !== 'string' || !ROLES.includes(rec.role as ChatMessage['role'])) return null
   const createdAt = typeof rec.createdAt === 'number' && Number.isFinite(rec.createdAt) ? rec.createdAt : 0
   const id = typeof rec.id === 'string' && rec.id ? rec.id : `restored-${createdAt}`
-  return { id, role: rec.role as ChatMessage['role'], content: rec.content, createdAt }
+  const msg: ChatMessage = { id, role: rec.role as ChatMessage['role'], content: rec.content, createdAt }
+  if (rec.localOnly === true) msg.localOnly = true
+  return msg
 }
 
 /**

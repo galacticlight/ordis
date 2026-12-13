@@ -3,7 +3,8 @@ import { leftoverPlain, packSecret, scrubSecretDisk, unpackSecret, type SecretBo
 import { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { writeFileAtomic } from './atomicWrite'
-import { ensurePrivateFileAndSidecars, PRIVATE_FILE_MODE } from './privateFile'
+import { ensureFileMode, ensurePrivateFileAndSidecars, PRIVATE_FILE_MODE } from './privateFile'
+import { sanitizeApiBaseUrl } from '../shared/llm/apiBaseUrl'
 import { readOrQuarantineChecked } from './quarantineCorrupt'
 import { clearHistoryFile, historyDegraded, loadHistoryFile, saveHistoryFile } from './historyStore'
 import { loadProposalsFile, proposalsDegraded, saveProposalsFile } from './proposalsStore'
@@ -36,6 +37,9 @@ function dir(): string {
   if (!existsSync(d)) mkdirSync(d, { recursive: true })
   return d
 }
+
+/** settings.json mode (confinement audit 1.7: it was the default 0644). */
+export const SETTINGS_FILE_MODE = PRIVATE_FILE_MODE
 
 function settingsFile(): string {
   return join(dir(), 'settings.json')
@@ -85,6 +89,12 @@ export function loadSettings(): AppSettings {
   }
   try {
     if (existsSync(settingsFile())) {
+      // settings.json was written 0644 before the confinement prerequisites; tighten an existing file to 0600.
+      try {
+        ensureFileMode(settingsFile(), SETTINGS_FILE_MODE)
+      } catch {
+        // best-effort: the next save writes 0600 anyway
+      }
       const disk = JSON.parse(readFileSync(settingsFile(), "utf8")) as Record<string, unknown>
       delete disk.apiKey
       const allowed = new Set(Object.keys(DEFAULT_SETTINGS).filter((k) => k !== "apiKey"))
@@ -117,6 +127,10 @@ export function loadSettings(): AppSettings {
   base.cephalonVoiceIntensity = clampCephalonIntensity(base.cephalonVoiceIntensity)
   base.setupNoticeShown = base.setupNoticeShown === true
   base.agentFileRoots = normalizeRoots(base.agentFileRoots, [app.getPath('userData')])
+  // The xAI key is sent to this URL: a stored or env value that fails validation is never used.
+  const baseUrl = sanitizeApiBaseUrl(base.apiBaseUrl, DEFAULT_SETTINGS.apiBaseUrl)
+  if (baseUrl.reason) console.warn(`Ordis: stored Harbor base URL refused (${baseUrl.reason}); using the default.`)
+  base.apiBaseUrl = baseUrl.url
   return base
 }
 
@@ -129,7 +143,8 @@ export function saveSettings(next: AppSettings): void {
     voiceInWhisperModel: parseVoiceInWhisperModel(next.voiceInWhisperModel)
   }
   delete (publicBit as { apiKey?: string }).apiKey
-  writeFileAtomic(settingsFile(), JSON.stringify(publicBit, null, 2))
+  // Owner-only like secrets.json: it holds apiBaseUrl, agentToolsEnabled and the shared-folder paths.
+  writeFileAtomic(settingsFile(), JSON.stringify(publicBit, null, 2), SETTINGS_FILE_MODE)
   writeFileAtomic(secretsFile(), JSON.stringify(packed, null, 2), 0o600)
   try {
     chmodSync(secretsFile(), 0o600)
