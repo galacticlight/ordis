@@ -373,4 +373,22 @@ describe('gate integrity through the full turn (stub write tool, real HTTP, chai
     expect(violations).toEqual([])
     expect(r.records.every((x) => x.effect === 'read' && x.decision === 'allowed-read')).toBe(true)
   })
+
+  it('eval D-2: a tool-less final round that streams <tool_call> markup over SSE never reaches onText or the result', async () => {
+    const markupRound = [
+      sse({ content: 'Tea in three. <tool_' }),
+      sse({ content: 'call>{"name": "read_text_file", "argu' }),
+      sse({ content: 'ments": {"path": "notes/shopping.md"}}</tool' }),
+      sse({ content: '_call>' }),
+      sse({}, 'stop'),
+      'data: [DONE]\n\n'
+    ]
+    const { baseUrl } = await start([toolCallReply('r1', 'list_timers'), markupRound])
+    const shown: string[] = []
+    const r = await runAgentTurn({ chain: localChain(baseUrl), messages, buildRegistry: registryFor(), maxIterations: 1, onText: (t) => shown.push(t) })
+    expect(r.stopReason).toBe('max_iterations')
+    expect(r.text.trim()).toBe('Tea in three.')
+    expect(shown.join('').trim()).toBe('Tea in three.')
+    expect(JSON.stringify([r.text, shown])).not.toMatch(/tool_call|read_text_file/)
+  })
 })

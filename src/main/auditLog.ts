@@ -1,4 +1,5 @@
 import { closeSync, fchmodSync, fstatSync, openSync, renameSync, statSync, writeSync } from 'node:fs'
+import type { ToolRunRecord } from '../shared/agent/executor'
 
 /**
  * Durable, append-only security audit log (confinement audit S4; wires `runAgentTurn`'s `onRecord`, which index.ts
@@ -27,6 +28,35 @@ export type AuditEvent =
 
 export interface AuditLog {
   record: (event: AuditEvent) => void
+}
+
+/** Stand-in name for a tool the registry does not know: the model chose that name, so it is never written to the log. */
+export const UNKNOWN_TOOL_AUDIT_NAME = '<unknown>'
+
+/**
+ * The audit event for one tool run. Metadata only: a registry tool name, effect, gate decision, ok, ms, tier. A call to a
+ * tool that does not exist carries a model-invented name (PR #20 QA L-1: it could hold a secret or any text), so it is
+ * recorded as UNKNOWN_TOOL_AUDIT_NAME, keyed on the executor's own decision and effect rather than on the text.
+ */
+export function toolAuditEvent(record: ToolRunRecord, tier: string | null): Extract<AuditEvent, { kind: 'tool' }> {
+  const unknown = record.decision === 'denied-unknown-tool' || record.effect === 'unknown'
+  return {
+    kind: 'tool',
+    name: unknown ? UNKNOWN_TOOL_AUDIT_NAME : record.name,
+    effect: record.effect,
+    decision: record.decision,
+    ok: record.ok,
+    ms: record.ms,
+    tier
+  }
+}
+
+/** `onRecord` for runAgentTurn: keeps the run for the turn's bookkeeping and appends its audit event (PR #20 QA L-5). */
+export function toolRecordSink(audit: AuditLog, records: ToolRunRecord[], tier: () => string | null): (record: ToolRunRecord) => void {
+  return (record) => {
+    records.push(record)
+    audit.record(toolAuditEvent(record, tier()))
+  }
 }
 
 export interface AuditLogOptions {

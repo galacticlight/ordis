@@ -1,5 +1,6 @@
 import type { ChatEvent } from '../llm/openaiCompatible'
 import type { ParsedToolCall, WireMessage } from '../llm/toolCalls'
+import { ToolMarkupFilter } from '../llm/toolMarkup'
 import type { ToolExecutor, ToolRunRecord } from './executor'
 
 export interface AgentLoopOptions {
@@ -38,14 +39,19 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
   const turn = async (useTools: boolean): Promise<{ text: string; calls: ParsedToolCall[] }> => {
     let text = ''
     let calls: ParsedToolCall[] = []
-    for await (const event of options.stream(messages, useTools)) {
-      if (event.type === 'text') {
-        text += event.text
-        options.onText?.(event.text)
-      } else {
-        calls = event.calls
-      }
+    // Raw `<tool_call>{...}</tool_call>` that a small model writes into the text is dropped here (never run, never shown,
+    // never spoken, never replayed to the model). Only the structured `tool_calls` channel executes tools.
+    const markup = new ToolMarkupFilter()
+    const take = (chunk: string): void => {
+      if (chunk.length === 0) return
+      text += chunk
+      options.onText?.(chunk)
     }
+    for await (const event of options.stream(messages, useTools)) {
+      if (event.type === 'text') take(markup.push(event.text))
+      else calls = event.calls
+    }
+    take(markup.flush())
     return { text, calls }
   }
 
