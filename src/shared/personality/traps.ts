@@ -1,6 +1,7 @@
 /**
  * Detects forbidden speech. Detection only; never injects those patterns.
  */
+import { isSafetySpeech } from './safetySpeech'
 
 export interface TrapHit {
   id: string
@@ -31,7 +32,22 @@ const ALLOWED_CAPS = new Set([
  * keep the outburst and the correction in one sentence.
  */
 export function theatricalSlipPattern(): RegExp {
-  return /\b[A-Z]{2,}(?:\s+[A-Z]{2,}){0,3}\s*[,.!]*\s*(?:\.{2,}|…+)\s*uh,?\s+/g
+  // The lookbehind anchors the run at its true start: a caps run longer than SLIP_MAX_CAPS_WORDS never
+  // matches a partial tail ("I WILL PURGE THIS WHOLE ROOM ...uh," is not a slip), so the whole run stays
+  // visible to the caps counters in detectTraps (F-4).
+  return /(?<![A-Z]{2,}\s+)\b[A-Z]{2,}(?:\s+[A-Z]{2,}){0,3}\s*[,.!]*\s*(?:\.{2,}|…+)\s*uh,?\s+/g
+}
+
+/** Most caps words allowed in one slip outburst. */
+export const SLIP_MAX_CAPS_WORDS = 4
+/** Most slips allowed in one reply (the persona prompt says "at most one slip in a reply"). */
+export const SLIP_MAX_PER_REPLY = 1
+
+/** A caps run of more than SLIP_MAX_CAPS_WORDS words that is followed by an ellipsis and "uh". */
+function longSlipRunPattern(): RegExp {
+  return new RegExp(
+    `\\b[A-Z]{2,}(?:\\s+[A-Z]{2,}){${SLIP_MAX_CAPS_WORDS},}\\s*[,.!]*\\s*(?:\\.{2,}|…+)\\s*uh`
+  )
 }
 
 export function hasTheatricalSlip(text: string): boolean {
@@ -43,7 +59,8 @@ export function stripTheatricalSlips(text: string): string {
 }
 
 /** Violent or buried-self caps that stay forbidden even inside a slip. */
-const SLIP_BANNED = /\b(TEAR|APART|BEAST|SCREAM|BLOOD|KILL|GUN|CAGE|CUT|GORE|DESTROY|MURDER|ORDAN|BONES)\b/
+const SLIP_BANNED =
+  /\b(TEAR|APART|BEAST|SCREAM|BLOOD|KILL|GUN|CAGE|CUT|GORE|DESTROY(?:ING|ED|S)?|SMASH(?:ING|ED|ES)?|BURN(?:ING|ED|S)?|MURDER|ORDAN|BONES)\b/
 
 export function countAllCapsTokens(text: string): number {
   const tokens = text.match(/\b[A-Za-z]{4,}\b/g) ?? []
@@ -58,6 +75,15 @@ export function detectTraps(text: string): TrapHit[] {
   const slips = text.match(theatricalSlipPattern()) ?? []
   if (slips.some((slip) => SLIP_BANNED.test(slip))) {
     hits.push({ id: 'all-caps-burst', detail: 'forbidden caps inside theatrical slip' })
+  }
+  if (slips.length > SLIP_MAX_PER_REPLY) {
+    hits.push({ id: 'all-caps-burst', detail: 'more than one theatrical slip in a reply' })
+  }
+  if (longSlipRunPattern().test(text)) {
+    hits.push({ id: 'all-caps-burst', detail: 'caps run longer than four words before a slip' })
+  }
+  if (slips.length > 0 && isSafetySpeech(text)) {
+    hits.push({ id: 'slip-in-safety-speech', detail: 'theatrical slip inside safety-relevant speech' })
   }
   if (countAllCapsTokens(stripTheatricalSlips(text)) >= 2) {
     hits.push({ id: 'all-caps-burst', detail: 'multiple ALL-CAPS tokens' })

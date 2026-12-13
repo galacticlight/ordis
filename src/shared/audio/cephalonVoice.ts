@@ -6,6 +6,7 @@
  * sub-300 ms flutter applied only to a theatrical ALL-CAPS "...uh," span.
  * Safety-relevant speech is never fluttered. No I/O, no Web Audio, no network.
  */
+import { isSafetySpeech } from '../personality/safetySpeech'
 import { hasTheatricalSlip, theatricalSlipPattern } from '../personality/traps'
 import { float32ToInt16, int16ToFloat32 } from './wav'
 
@@ -93,18 +94,11 @@ export function cephalonGraphParams(intensity: unknown): CephalonGraphParams {
 }
 
 /**
- * Habitat confirmations, timers, reminders, errors, and offline honesty must never
- * receive the slip flutter, even if a model slipped a caps outburst into one.
+ * Habitat confirmations, timers, reminders, errors, and offline honesty never receive the slip
+ * flutter. The definition lives in personality/safetySpeech.ts so traps.ts can reject a model slip
+ * in the same lines at runtime (F-3).
  */
-export function isSafetySpeech(text: string): boolean {
-  return (
-    /\b(forget(?:ting)?|delete|deleted|timer|reminder|cancelled|postponed|rescheduled|snooze)\b/i.test(text) ||
-    /\b(can't answer that|cannot answer that|live link failed|there is no pending)\b/i.test(text) ||
-    /\b(muted, operator|voice restored|shall ordis cancel|keep it|kept, operator)\b/i.test(text) ||
-    /Ordis will chime/i.test(text) ||
-    /matching habitat note/i.test(text)
-  )
-}
+export { isSafetySpeech }
 
 export interface SlipGlitchSpan {
   start: number

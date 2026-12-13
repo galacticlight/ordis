@@ -134,6 +134,21 @@ function isEllipsisRun(matched: string): boolean {
   return /^(\.{2,}|…+)$/.test(run)
 }
 
+/** The text before index ends in an ALL-CAPS word (two or more capitals), ignoring trailing spaces. */
+function endsWithCapsWord(text: string, index: number): boolean {
+  return /\b[A-Z]{2,}\s*$/.test(text.slice(0, index))
+}
+
+/** After a caps word, what follows decides whether a lone "." closes the sentence or starts "...uh,". */
+type CapsStop = 'ellipsis-follows' | 'undecided' | 'sentence'
+
+function classifyCapsStop(tail: string, forceRest: boolean): CapsStop {
+  if (/^\s*(?:\.{2,}|…)/.test(tail)) return 'ellipsis-follows'
+  // Only blanks and partial ellipsis dots so far: the next delta decides. End of stream decides for us.
+  if (!forceRest && /^[\s.…]*$/.test(tail)) return 'undecided'
+  return 'sentence'
+}
+
 function nextSentence(text: string, forceRest: boolean): { sentence: string; rest: string } | null {
   const re = new RegExp(SENTENCE.source, SENTENCE.flags)
   let match: RegExpExecArray | null
@@ -142,6 +157,13 @@ function nextSentence(text: string, forceRest: boolean): { sentence: string; res
       continue
     }
     const end = match.index + match[0].length
+    // F-2: a lone "." (or "!") right after a caps word may be the first dot of a streamed "...uh,".
+    // Splitting here would score the half-slip as uncorrected rage and drop the whole reply.
+    if (endsWithCapsWord(text, match.index)) {
+      const stop = classifyCapsStop(text.slice(end), forceRest)
+      if (stop === 'ellipsis-follows') continue
+      if (stop === 'undecided') return null
+    }
     if (end > 0) {
       return { sentence: text.slice(0, end), rest: text.slice(end) }
     }
