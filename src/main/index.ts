@@ -50,6 +50,7 @@ import { SpeechQueue } from '../shared/voice/speechQueue'
 import { logSpeechDebug } from '../shared/voice/speechDebug'
 import { startOsPlayback } from './playback'
 import { cephalonEffectActive, clampCephalonIntensity } from '../shared/audio/cephalonVoice'
+import type { SpeechStream } from '../shared/voice/speechQueue'
 import {
   applyVoiceEffect,
   cancelSpeechAndRenderer,
@@ -408,7 +409,27 @@ function cancelSpeech(): void {
   cancelSpeechAndRenderer(speechQueue, voiceStopper)
 }
 
-function speak(text: string): void {
+/**
+ * One reply's speech. runChat opens it right after cancelSpeech(); every sentence that reply
+ * speaks goes through its stream, so once a newer reply starts or cancelSpeech() runs (barge-in,
+ * voice-out off), late chunks from this one are dropped instead of speaking over the new reply.
+ * Callers outside a reply (greeting, task fire) pass none and enqueue directly.
+ */
+interface ReplySpeech {
+  stream: SpeechStream
+}
+
+function beginReplySpeech(): ReplySpeech {
+  return { stream: speechQueue.beginStream() }
+}
+
+function enqueueSentence(sentence: string, speech?: ReplySpeech): void {
+  if (speech) speech.stream.enqueue(sentence)
+  else speechQueue.enqueue(sentence)
+}
+
+function speak(text: string, speech?: ReplySpeech): void {
+  if (speech && !speech.stream.active) return
   if (!interactive) {
     console.error('Ordis playback missed: overlay is click-through')
     return
@@ -422,23 +443,29 @@ function speak(text: string): void {
     sendOverlay('ordis:status', 'idle')
     return
   }
-  for (const sentence of splitSentences(trimmed)) speechQueue.enqueue(sentence)
+  for (const sentence of splitSentences(trimmed)) enqueueSentence(sentence, speech)
 }
 
-function speakChunks(sentences: string[]): void {
+function speakChunks(sentences: string[], speech?: ReplySpeech): void {
   if (sentences.length === 0 || !speechGateOpen()) return
-  for (const sentence of sentences) speechQueue.enqueue(sentence)
+  for (const sentence of sentences) enqueueSentence(sentence, speech)
 }
 
-function speakLiveDelta(spoken: string, prefix: { value: string }, chunker: SpeechChunker): void {
+function speakLiveDelta(spoken: string, prefix: { value: string }, chunker: SpeechChunker, speech: ReplySpeech): void {
+  // A superseded or cancelled reply must not touch the queue at all, including the reset's cancel,
+  // which would otherwise cut off the newer reply that is now speaking.
+  if (!speech.stream.active) return
   const { sentences, reset } = applyLiveDelta(chunker, spoken, prefix)
-  if (reset) cancelSpeech()
-  speakChunks(sentences)
+  if (reset) {
+    cancelSpeech()
+    speech.stream = speechQueue.beginStream() // same reply, restarted from the rewritten text
+  }
+  speakChunks(sentences, speech)
 }
 
 /** End of a streamed reply: speak whatever short tail this stream's chunker was still holding. */
-function speakLiveEnd(chunker: SpeechChunker): void {
-  speakChunks(chunker.flush())
+function speakLiveEnd(chunker: SpeechChunker, speech: ReplySpeech): void {
+  speakChunks(chunker.flush(), speech)
 }
 
 function createOverlay(): BrowserWindow {
@@ -529,6 +556,7 @@ async function runChat(text: string): Promise<void> {
   abort = new AbortController()
   confirmBroker.denyAll()
   cancelSpeech()
+  const speech = beginReplySpeech()
   sendOverlay('ordis:status', 'thinking')
   const canned = canonicalReply(trimmed)
   if (canned) {
@@ -536,7 +564,7 @@ async function runChat(text: string): Promise<void> {
     const full = guardOutgoing(canned)
     sendOverlay('ordis:status', 'speaking')
     for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
-    speak(full)
+    speak(full, speech)
     history.push(newMessage('ordis', full))
     history = capHistory(history)
     persist()
@@ -555,7 +583,7 @@ async function runChat(text: string): Promise<void> {
       const full = guardOutgoing(forgetTurn.reply)
       sendOverlay('ordis:status', 'speaking')
       for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
-      speak(full)
+      speak(full, speech)
       history.push(newMessage('ordis', full))
       history = capHistory(history)
       persist()
@@ -582,7 +610,7 @@ async function runChat(text: string): Promise<void> {
       const full = guardOutgoing(cancelTurn.reply)
       sendOverlay('ordis:status', 'speaking')
       for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
-      speak(full)
+      speak(full, speech)
       history.push(newMessage('ordis', full))
       history = capHistory(history)
       persist()
@@ -603,7 +631,7 @@ async function runChat(text: string): Promise<void> {
     const full = guardOutgoing(proposalTurn.reply)
     sendOverlay('ordis:status', 'speaking')
     for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
-    speak(full)
+    speak(full, speech)
     history.push(newMessage('ordis', full))
     history = capHistory(history)
     persist()
@@ -617,7 +645,7 @@ async function runChat(text: string): Promise<void> {
     const full = guardOutgoing(clockReply)
     sendOverlay('ordis:status', 'speaking')
     for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
-    speak(full)
+    speak(full, speech)
     history.push(newMessage('ordis', full))
     history = capHistory(history)
     persist()
@@ -651,7 +679,7 @@ async function runChat(text: string): Promise<void> {
     const full = guardOutgoing(habitat.reply)
     sendOverlay('ordis:status', 'speaking')
     for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
-    speak(full)
+    speak(full, speech)
     if (!habitat.clearHistory) history.push(newMessage('ordis', full))
     history = capHistory(history)
     persist()
@@ -669,7 +697,7 @@ async function runChat(text: string): Promise<void> {
     full = guardOutgoing(text)
     sendOverlay('ordis:status', 'speaking')
     for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
-    speak(full)
+    speak(full, speech)
   }
   try {
     const messages = composeMessages(memory, history.slice(0, -1), trimmed)
@@ -722,7 +750,7 @@ async function runChat(text: string): Promise<void> {
         onChainEvent,
         onText: (text) => {
           for (const chunk of live.push(text)) sendOverlay('ordis:chunk', chunk)
-          speakLiveDelta(live.text, prefix, chunker)
+          speakLiveDelta(live.text, prefix, chunker, speech)
         },
         onToolStatus: (line) => sendOverlay('ordis:chunk', { type: 'status', value: line })
       })
@@ -734,7 +762,7 @@ async function runChat(text: string): Promise<void> {
         }
         if (event.type !== 'token') continue // tool_calls belong to an injected tools stream, not the plain caption path
         for (const chunk of live.push(event.value)) sendOverlay('ordis:chunk', chunk)
-        speakLiveDelta(live.text, prefix, chunker)
+        speakLiveDelta(live.text, prefix, chunker, speech)
       }
     }
     if (tier === 'offline') {
@@ -746,8 +774,8 @@ async function runChat(text: string): Promise<void> {
       )
     } else {
       for (const chunk of live.finish()) sendOverlay('ordis:chunk', chunk)
-      speakLiveDelta(live.text, prefix, chunker)
-      speakLiveEnd(chunker)
+      speakLiveDelta(live.text, prefix, chunker, speech)
+      speakLiveEnd(chunker, speech)
       full = live.text
     }
   } catch (error) {
