@@ -131,8 +131,10 @@ type Synth = (text: string) => Promise<unknown>
 async function loadKokoro(): Promise<{ synth: Synth | null; reason?: string; loadMs?: number }> {
   if (flag('kokoro') === 'off') return { synth: null, reason: '--kokoro off' }
   const root = process.env.ORDIS_KOKORO_ROOT || join(process.cwd(), 'vendor/voice/kokoro')
-  if (!existsSync(join(root, 'onnx-community/Kokoro-82M-v1.0-ONNX/onnx/model_quantized.onnx'))) {
-    return { synth: null, reason: `Kokoro q8 weights not found under ${root} (run npm run vendor:voice or set ORDIS_KOKORO_ROOT)` }
+  // src/main/kokoro.ts picks q8 (model_quantized.onnx) on arm64 and fp32 (model.onnx) on x86 (8bc9716); accept either here.
+  const onnx = join(root, 'onnx-community/Kokoro-82M-v1.0-ONNX/onnx')
+  if (!existsSync(join(onnx, 'model_quantized.onnx')) && !existsSync(join(onnx, 'model.onnx'))) {
+    return { synth: null, reason: `Kokoro weights (q8 or fp32) not found under ${root} (run npm run vendor:voice or set ORDIS_KOKORO_ROOT)` }
   }
   const k = await import('../../src/main/kokoro')
   k.setKokoroCache(root)
@@ -563,7 +565,7 @@ async function main() {
   meta.loadavg_end = os.loadavg().map((x) => Math.round(x * 10) / 10)
   const res = {
     meta,
-    kokoro: { status: kokoro.synth ? 'loaded (src/main/kokoro.ts synthesizeKokoro, q8 CPU)' : `not used: ${kokoro.reason}`, load_ms: (kokoro as { loadMs?: number }).loadMs ?? null },
+    kokoro: { status: kokoro.synth ? `loaded (src/main/kokoro.ts synthesizeKokoro, CPU, dtype per kokoro.ts: ${os.arch() === 'x64' ? 'fp32 on x64' : 'q8 on arm64'})` : `not used: ${kokoro.reason}`, load_ms: (kokoro as { loadMs?: number }).loadMs ?? null },
     voice_latency: voice,
     not_measurable: {
       end_of_speech_to_first_audio: voice.status === 'ran' ? 'measured: see voice_latency (G6 harness)' : `not recorded: ${voice.status}. Proxy still reported: first audio ready est. = first sentence ms + Kokoro synth ms of that sentence.`
