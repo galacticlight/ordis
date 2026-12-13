@@ -245,7 +245,8 @@ describe('wiring (source guards)', () => {
 
   it('memory:status reports other degraded data files to the Settings window only', () => {
     const main = read('src/main/index.ts')
-    expect(main).toMatch(/files: fromSettings\(e\.sender\) \? degradedDataFiles\(\) : \[\]/)
+    // PR #20 changed fromSettings to take the IPC event (isTrustedEvent), so the guard checks fromSettings(e).
+    expect(main).toMatch(/files: fromSettings\(e\) \? degradedDataFiles\(\) : \[\]/)
     expect(read('src/renderer/src/settings.ts')).toContain('quarantine-failed')
   })
 
