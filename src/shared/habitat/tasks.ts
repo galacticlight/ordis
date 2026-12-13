@@ -73,6 +73,8 @@ export interface PendingTaskCancel {
   kind?: HabitatTaskKind
   candidates: HabitatTask[]
   utterance: string
+  /** When the confirm was asked (or last re-asked); used for expiry (QA PR #13 N-1). */
+  askedAt?: number
 }
 
 export interface HabitatTurn {
@@ -115,7 +117,7 @@ function matchDuration(text: string): { amount: number; unit: string; index: num
 }
 
 function clean(value: string | undefined): string {
-  return (value ?? '').replace(/\s+/g, ' ').trim().replace(/[.,;!?]+$/, '')
+  return (value ?? '').replace(/\s+/g, ' ').trim().replace(/[.,;]+$/, '')
 }
 
 function tzOffsetMs(instant: number, timeZone: string): number {
@@ -1007,6 +1009,20 @@ function applyForgetTaskCancel(
   }
 }
 
+/** An unanswered generic-forget confirm expires after this long (QA PR #13 N-1). */
+export const PENDING_TASK_CANCEL_TTL_MS = 2 * 60 * 1000
+
+/**
+ * True when a generic-forget confirm is still waiting for an answer. A pending confirm without
+ * `askedAt` (created before expiry existed) is treated as live. A clock that moved backwards
+ * (now < askedAt) is also treated as live.
+ */
+export function isPendingTaskCancelActive(pending: PendingTaskCancel | undefined, now: number): boolean {
+  if (!pending || pending.candidates.length === 0) return false
+  if (typeof pending.askedAt !== 'number') return true
+  return now - pending.askedAt < PENDING_TASK_CANCEL_TTL_MS
+}
+
 export function handleTaskCancelConfirmTurn(
   text: string,
   memory: OperatorMemory,
@@ -1022,6 +1038,8 @@ export function handleTaskCancelConfirmTurn(
 } {
   const none = { memory, tasks, pending, handled: false, reply: '' }
   if (!pending || pending.candidates.length === 0) return none
+  // Expired confirm: drop it silently and let the utterance be routed as a fresh command.
+  if (!isPendingTaskCancelActive(pending, now)) return { ...none, pending: undefined }
   const live = pending.candidates.filter((candidate) =>
     tasks.some((task) => task.id === candidate.id && task.kind === candidate.kind && task.prompt === candidate.prompt)
   )
@@ -1042,7 +1060,7 @@ export function handleTaskCancelConfirmTurn(
     return {
       memory,
       tasks,
-      pending: { ...pending, candidates: live },
+      pending: { ...pending, candidates: live, askedAt: now },
       handled: true,
       reply: forgetTaskConfirmPrompt(live, now, pending.kind)
     }
@@ -1065,7 +1083,7 @@ export function handleTaskCancelConfirmTurn(
     return {
       memory,
       tasks,
-      pending: { ...pending, candidates: picked },
+      pending: { ...pending, candidates: picked, askedAt: now },
       handled: true,
       reply: forgetTaskConfirmPrompt(picked, now, pending.kind)
     }
@@ -1096,7 +1114,7 @@ export function handleHabitatTurn(input: HabitatTurnInput): HabitatTurn {
     // A different command drops the pending confirm and is handled below (nothing was forgotten).
   }
 
-  if (input.pendingTaskCancel && input.pendingTaskCancel.candidates.length > 0) {
+  if (isPendingTaskCancelActive(input.pendingTaskCancel, now)) {
     const confirm = handleTaskCancelConfirmTurn(text, memory, tasks, input.pendingTaskCancel, now)
     if (confirm.handled) {
       return {
@@ -1119,7 +1137,8 @@ export function handleHabitatTurn(input: HabitatTurnInput): HabitatTurn {
       handled: true,
       memory: undone.memory,
       tasks: restoredTasks.length > 0 ? [...tasks, ...restoredTasks].sort((a, b) => a.dueAt - b.dueAt) : tasks,
-      reply: undoForgetReply(undone.restored, undone.restoredTasks),
+      // Report only tasks actually added back, so undo never says "Restored" when nothing was (QA PR #13 N-2).
+      reply: undoForgetReply(undone.restored, restoredTasks),
       pendingForget: undefined,
       pendingTaskCancel: undefined
     }
@@ -1206,7 +1225,7 @@ export function handleHabitatTurn(input: HabitatTurnInput): HabitatTurn {
         tasks,
         reply: forgetTaskConfirmPrompt(matches, now, kind),
         pendingForget: undefined,
-        pendingTaskCancel: { kind, candidates: matches, utterance: text }
+        pendingTaskCancel: { kind, candidates: matches, utterance: text, askedAt: now }
       }
     }
     if (wantsCancelAll(text)) {
