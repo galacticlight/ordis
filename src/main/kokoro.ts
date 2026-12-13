@@ -34,8 +34,46 @@ export type KokoroDtype = (typeof KOKORO_DTYPES)[number]
 export const KOKORO_SANITY_RMS_MIN = 0.01
 export const KOKORO_SANITY_RMS_MAX = 0.35
 export const KOKORO_SANITY_PEAK_MAX = 1.5
-export const KOKORO_SELF_TEST_PHRASE = 'Ordis online.'
+/**
+ * Startup self-test phrases: short, medium, and a longer line with varied phonemes (sibilants,
+ * plosives, nasals, a digit word). All three must pass the sanity gate. A transient or
+ * text-length-dependent fault (QA's AMX int8 failure was shape-dependent) is more likely to show
+ * on one of three than on a single short phrase.
+ */
+export const KOKORO_SELF_TEST_PHRASES = [
+  'Ordis online.',
+  'Operator, all systems are nominal and standing by.',
+  'Sixty quick zephyrs vex the jovial wizard, who then thanks three bright, humming engineers by name.'
+] as const
+/** First (short) phrase; kept as the original single-phrase export. */
+export const KOKORO_SELF_TEST_PHRASE = KOKORO_SELF_TEST_PHRASES[0]
 export const KOKORO_SELF_TEST_CACHE = 'sanity-self-test.json'
+/** Bump when the self-test procedure changes in a way the thresholds and phrases do not capture. */
+export const KOKORO_SELF_TEST_SCHEMA = 2
+
+function fnv1a(text: string): string {
+  let h = 0x811c9dc5
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i)
+    h = Math.imul(h, 0x01000193)
+  }
+  return (h >>> 0).toString(16).padStart(8, '0')
+}
+
+/**
+ * Fingerprint of everything a cached self-test result depends on besides the app version:
+ * schema, the sanity thresholds, and the phrase set. Changing any of them is a cache miss, so a
+ * result (pass or fail) recorded under old thresholds is never trusted.
+ */
+export function kokoroGateKey(): string {
+  return [
+    `s${KOKORO_SELF_TEST_SCHEMA}`,
+    `peak${KOKORO_SANITY_PEAK_MAX}`,
+    `rms${KOKORO_SANITY_RMS_MIN}-${KOKORO_SANITY_RMS_MAX}`,
+    `n${KOKORO_SELF_TEST_PHRASES.length}`,
+    fnv1a(KOKORO_SELF_TEST_PHRASES.join('\n'))
+  ].join('|')
+}
 
 export type KokoroSanityReason = 'non-finite' | 'peak' | 'rms'
 
@@ -69,10 +107,18 @@ type KokoroCacheOptions = {
   arch?: string
 }
 
+/**
+ * On-disk self-test result. `gate` (kokoroGateKey) is required: a file without it (written before
+ * the gate was keyed) is a cache miss. `retried` appears only on a failed entry: false after the
+ * first failure (the next launch retries once), true after the retry also failed (sticky for this
+ * app version and gate).
+ */
 type SelfTestCache = {
   appVersion: string
   dtype: KokoroDtype
   passed: boolean
+  gate: string
+  retried?: boolean
 }
 
 type KokoroLoader = (dtype: KokoroDtype) => Promise<KokoroHandle | null>
@@ -90,9 +136,9 @@ function isX86Arch(arch: string): boolean {
 }
 
 export function preferredKokoroDtype(arch: string = process.arch): KokoroDtype {
-  // x86 (including the AMX int8 path that corrupts q8): fp32. arm64 keeps q8
-  // until a startup self-test failure switches it to fp32, if that file is
-  // vendored; otherwise load stays unset and synthesis falls back to espeak-ng.
+  // x86 (including the AMX int8 path that corrupts q8): fp32. arm64 uses q8 and
+  // switches to fp32 on a self-test failure only if an fp32 file is present (the
+  // darwin-arm64 build ships q8 only); otherwise synthesis falls back to espeak-ng.
   return isX86Arch(arch) ? 'fp32' : 'q8'
 }
 
@@ -220,10 +266,17 @@ function readSelfTestCache(): SelfTestCache | null {
   if (!existsSync(path)) return null
   try {
     const raw = JSON.parse(readFileSync(path, 'utf8')) as Partial<SelfTestCache>
-    if (raw.appVersion !== appVersion || !isDtype(raw.dtype) || typeof raw.passed !== 'boolean') {
+    if (
+      raw.appVersion !== appVersion ||
+      raw.gate !== kokoroGateKey() ||
+      !isDtype(raw.dtype) ||
+      typeof raw.passed !== 'boolean'
+    ) {
       return null
     }
-    return { appVersion: raw.appVersion, dtype: raw.dtype, passed: raw.passed }
+    const entry: SelfTestCache = { appVersion: raw.appVersion, dtype: raw.dtype, passed: raw.passed, gate: raw.gate }
+    if (!raw.passed) entry.retried = raw.retried === true
+    return entry
   } catch {
     return null
   }
@@ -245,19 +298,41 @@ async function instantiate(dtype: KokoroDtype): Promise<KokoroHandle | null> {
   return tts as unknown as KokoroHandle
 }
 
+/** Runs every self-test phrase through the sanity gate; all must pass. Stops at the first failure. */
 async function runSelfTest(handle: KokoroHandle): Promise<boolean> {
-  const raw = await handle.generate(KOKORO_SELF_TEST_PHRASE, { voice: KOKORO_VOICE, speed: 1 })
-  const audio = raw.audio
-  if (!audio || !raw.sampling_rate || audio.length < 16) return false
-  return inspectKokoroOutput(audio).ok
+  for (let i = 0; i < KOKORO_SELF_TEST_PHRASES.length; i++) {
+    const raw = await handle.generate(KOKORO_SELF_TEST_PHRASES[i]!, { voice: KOKORO_VOICE, speed: 1 })
+    const audio = raw.audio
+    const verdict = !audio || !raw.sampling_rate || audio.length < 16 ? 'empty' : inspectKokoroOutput(audio)
+    if (verdict === 'empty') {
+      console.error(`Ordis Kokoro self-test phrase ${i + 1}/${KOKORO_SELF_TEST_PHRASES.length} produced no audio`)
+      return false
+    }
+    if (!verdict.ok) {
+      console.error(
+        `Ordis Kokoro self-test phrase ${i + 1}/${KOKORO_SELF_TEST_PHRASES.length} failed the sanity gate (${verdict.reason ?? 'rms'})`
+      )
+      return false
+    }
+  }
+  return true
 }
 
 async function loadPreferred(): Promise<KokoroHandle | null> {
   const cached = readSelfTestCache()
-  // A failed self-test with no usable fp32 fallback should stay on espeak-ng
-  // for this app version, not keep serving a known-bad q8 handle.
-  if (cached && cached.passed === false) return null
-  const dtype: KokoroDtype = cached ? cached.dtype : preferredKokoroDtype(effectiveArch())
+  const gate = kokoroGateKey()
+  // A failed result is retried once on the next launch (a transient failure should not pin the
+  // whole app version to espeak-ng); a failure that repeats is sticky for this version + gate.
+  if (cached && !cached.passed && cached.retried) {
+    console.error('Ordis Kokoro self-test failed on two launches for this app version; staying on espeak-ng')
+    return null
+  }
+  const retrying = cached !== null && !cached.passed
+  const trusted = cached !== null && cached.passed ? cached : null
+  const record = (dtype: KokoroDtype, passed: boolean): void => {
+    writeSelfTestCache(passed ? { appVersion, dtype, passed, gate } : { appVersion, dtype, passed, gate, retried: retrying })
+  }
+  const dtype: KokoroDtype = trusted ? trusted.dtype : preferredKokoroDtype(effectiveArch())
   if (!testLoader) {
     const vendored = await configureLocalWeights(dtype)
     if (!vendored) {
@@ -267,42 +342,43 @@ async function loadPreferred(): Promise<KokoroHandle | null> {
   }
   const handle = await instantiate(dtype)
   if (!handle) return null
-  if (cached) return handle
+  if (trusted) return handle
 
-  const passed = await runSelfTest(handle)
-  if (passed) {
-    writeSelfTestCache({ appVersion, dtype, passed: true })
+  if (await runSelfTest(handle)) {
+    record(dtype, true)
     return handle
   }
-  if (dtype !== 'fp32') {
-    console.error('Ordis Kokoro startup self-test failed the sanity gate; switching to fp32')
-    const fp32Present = hasLocalKokoroDtype('fp32')
-    if (!fp32Present) {
-      console.error('Ordis Kokoro load missed: vendored fp32 ONNX not found; falling back to espeak-ng')
-      writeSelfTestCache({ appVersion, dtype, passed: false })
-      return null
-    }
-    if (!testLoader) {
-      const fp32Vendored = await configureLocalWeights('fp32')
-      if (!fp32Vendored) {
-        console.error('Ordis Kokoro load missed: vendored fp32 ONNX not found; falling back to espeak-ng')
-        writeSelfTestCache({ appVersion, dtype, passed: false })
-        return null
-      }
-    }
-    const fp32Handle = await instantiate('fp32')
-    if (fp32Handle) {
-      const fp32Passed = await runSelfTest(fp32Handle)
-      if (!fp32Passed) {
-        writeSelfTestCache({ appVersion, dtype: 'fp32', passed: false })
-        return null
-      }
-      writeSelfTestCache({ appVersion, dtype: 'fp32', passed: true })
-      return fp32Handle
-    }
+  if (dtype === 'fp32') {
+    console.error('Ordis Kokoro fp32 failed the startup self-test; falling back to espeak-ng')
+    record('fp32', false)
+    return null
   }
-  writeSelfTestCache({ appVersion, dtype, passed: false })
-  return null
+  // q8 failed. Only say "switching to fp32" when an fp32 model is actually present.
+  if (!hasLocalKokoroDtype('fp32')) {
+    console.error(
+      'Ordis Kokoro q8 failed the startup self-test (sanity gate) and no fp32 model is shipped or cached; falling back to espeak-ng'
+    )
+    record(dtype, false)
+    return null
+  }
+  console.error('Ordis Kokoro q8 failed the startup self-test (sanity gate); switching to fp32')
+  if (!testLoader && !(await configureLocalWeights('fp32'))) {
+    console.error('Ordis Kokoro load missed: fp32 ONNX could not be configured; falling back to espeak-ng')
+    record(dtype, false)
+    return null
+  }
+  const fp32Handle = await instantiate('fp32')
+  if (!fp32Handle) {
+    record(dtype, false)
+    return null
+  }
+  if (!(await runSelfTest(fp32Handle))) {
+    console.error('Ordis Kokoro fp32 also failed the startup self-test; falling back to espeak-ng')
+    record('fp32', false)
+    return null
+  }
+  record('fp32', true)
+  return fp32Handle
 }
 
 async function loadKokoro(): Promise<KokoroHandle | null> {
