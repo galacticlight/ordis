@@ -54,8 +54,17 @@ import { applyLiveDelta, SpeechChunker, splitSentences } from '../shared/voice/s
 import { SpeechQueue } from '../shared/voice/speechQueue'
 import { logSpeechDebug } from '../shared/voice/speechDebug'
 import { startOsPlayback } from './playback'
-import { applySlipGlitch, cephalonEffectActive, clampCephalonIntensity } from '../shared/audio/cephalonVoice'
-import type { PlayHandle, SpeechPcm, SpeechStream } from '../shared/voice/speechQueue'
+import { cephalonEffectActive, clampCephalonIntensity } from '../shared/audio/cephalonVoice'
+import type { SpeechStream } from '../shared/voice/speechQueue'
+import {
+  applyVoiceEffect,
+  cancelSpeechAndRenderer,
+  overlaySpeakersFlag,
+  routePlayback,
+  startRendererTimedPlayback,
+  VOICE_STOP_CHANNEL,
+  VoiceStopper
+} from './speechRouting'
 import { handleForgetConfirmTurn, type PendingForgetConfirm } from '../shared/memory/operatorMemory'
 import {
   createTaskClock,
@@ -367,39 +376,14 @@ function voiceEffectOn(): boolean {
   return cephalonEffectActive(settings.cephalonVoiceEnabled, settings.cephalonVoiceIntensity)
 }
 
-/** Duration-based handle so the queue does not wait on an IPC round-trip between sentences. */
-function startRendererTimedPlayback(clip: SpeechPcm): PlayHandle {
-  const ms = clip.sampleRate > 0 ? (clip.pcm.length / clip.sampleRate) * 1000 : 0
-  let settled = false
-  let resolveDone = (): void => undefined
-  const done = new Promise<void>((resolve) => {
-    resolveDone = resolve
-  })
-  const finish = (): void => {
-    if (settled) return
-    settled = true
-    clearTimeout(timer)
-    resolveDone()
-  }
-  const timer = setTimeout(finish, Math.max(0, ms))
-  return {
-    done,
-    stop: () => {
-      sendOverlay('ordis:voice-stop', true)
-      finish()
-    }
-  }
-}
+const sendVoiceStop = (): void => sendOverlay(VOICE_STOP_CHANNEL, true)
+const voiceStopper = new VoiceStopper({ effectOn: voiceEffectOn, sendStop: sendVoiceStop })
 
 const speechQueue = new SpeechQueue({
   synth: async (sentence) => {
     const clip = await enqueueSynthesize(sentence)
     if (!clip) return null
-    if (!voiceEffectOn()) return clip
-    return {
-      sampleRate: clip.sampleRate,
-      pcm: applySlipGlitch(clip.pcm, clip.sampleRate, sentence, settings.cephalonVoiceIntensity)
-    }
+    return applyVoiceEffect(clip, sentence, voiceEffectOn(), settings.cephalonVoiceIntensity)
   },
   cancelSynth: cancelTtsQueue,
   play: (clip) => {
@@ -407,9 +391,12 @@ const speechQueue = new SpeechQueue({
       console.error('Ordis playback missed: overlay is click-through')
       return { done: Promise.resolve(), stop: () => undefined }
     }
-    if (voiceEffectOn()) return startRendererTimedPlayback(clip)
-    // startOsPlayback returns null when no afplay/paplay/aplay exists; the renderer then plays it.
-    return startOsPlayback(clip.pcm, clip.sampleRate, app.getPath('userData'))
+    return routePlayback(clip, {
+      effectOn: voiceEffectOn(),
+      startRenderer: (c) => startRendererTimedPlayback(c, { sendStop: sendVoiceStop }),
+      // startOsPlayback returns null when no afplay/paplay/aplay exists; the renderer then plays it.
+      startNative: (c) => startOsPlayback(c.pcm, c.sampleRate, app.getPath('userData'))
+    })
   },
   onPlay: ({ pcm, started }) => {
     if (!interactive) return
@@ -418,7 +405,9 @@ const speechQueue = new SpeechQueue({
     else voiceIn.noteAudioStarted()
     const bytes = Buffer.from(pcm.pcm.buffer, pcm.pcm.byteOffset, pcm.pcm.byteLength)
     // speakers:true means main already started afplay; the overlay must not double-play.
-    sendOverlay('ordis:voice', { sampleRate: pcm.sampleRate, pcm: bytes, speakers: started && !rendererSpeakers })
+    const speakers = overlaySpeakersFlag(started, rendererSpeakers)
+    voiceStopper.noteClip(speakers)
+    sendOverlay('ordis:voice', { sampleRate: pcm.sampleRate, pcm: bytes, speakers })
   },
   onSkip: (_text, reason) => {
     if (reason === 'synth-failed') console.error('Ordis playback missed: synthesizer returned empty')
@@ -430,7 +419,8 @@ const speechQueue = new SpeechQueue({
 })
 
 function cancelSpeech(): void {
-  speechQueue.cancel()
+  // F-5: the queue stops only a handle that is still current; renderer audio can outlive main's timer.
+  cancelSpeechAndRenderer(speechQueue, voiceStopper)
 }
 
 /**

@@ -8,6 +8,7 @@ import { createPushToTalk } from './pushToTalk'
 import { pcm16leToFloat32, sampleRms } from './avatar/voiceEnvelope'
 import { CaptionFollow } from './captionFollow'
 import { CephalonGraph } from './cephalonGraph'
+import { RendererPlayback } from './rendererPlayback'
 import { cephalonEffectActive, cephalonGraphParams } from '../../shared/audio/cephalonVoice'
 
 function must<T extends HTMLElement>(id: string): T {
@@ -34,9 +35,7 @@ const scene = new OrdisAvatar(canvas, { renderPath: OrdisAvatar.resolveRenderPat
 let captionsEnabled = true
 let spoken = ''
 let audioCtx: AudioContext | null = null
-const playbackQueue: AudioBuffer[] = []
-let playing = false
-let currentSource: AudioBufferSourceNode | null = null
+const playback = new RendererPlayback<AudioBuffer, AudioBufferSourceNode>()
 let cephalonGraph: CephalonGraph | null = null
 let cephalonOn = true
 let cephalonIntensity = 0.5
@@ -53,43 +52,32 @@ function graphFor(ac: AudioContext): CephalonGraph {
 }
 
 function stopRendererPlayback(): void {
-  playbackQueue.length = 0
-  const src = currentSource
-  currentSource = null
-  playing = false
-  if (src) {
-    src.onended = null
-    try {
-      src.stop()
-    } catch {
-      // already stopped
-    }
-  }
+  playback.stop()
 }
 
 function pumpPlayback(): void {
   const ac = audioContext()
   if (ac.state !== 'running') {
-    playing = false
+    playback.playing = false
     return
   }
-  const next = playbackQueue.shift()
+  const next = playback.queue.shift()
   if (!next) {
-    playing = false
+    playback.playing = false
     return
   }
-  playing = true
+  playback.playing = true
   const src = ac.createBufferSource()
   src.buffer = next
-  currentSource = src
+  playback.current = src
   if (cephalonOn && cephalonIntensity > 0) {
     graphFor(ac).attach(src)
   } else {
     src.connect(ac.destination)
   }
   src.onended = () => {
-    if (currentSource === src) currentSource = null
-    playing = false
+    if (playback.current === src) playback.current = null
+    playback.playing = false
     pumpPlayback()
   }
   src.start()
@@ -115,7 +103,7 @@ async function resumePlayback(): Promise<void> {
     }
   }
   if (ac.state === 'running') resumeMissLogged = false
-  if (ac.state === 'running' && !playing && playbackQueue.length > 0) pumpPlayback()
+  if (ac.state === 'running' && !playback.playing && playback.queue.length > 0) pumpPlayback()
 }
 
 function enqueueVoice(sampleRate: number, pcm: Uint8Array, speakers = false): void {
@@ -133,7 +121,7 @@ function enqueueVoice(sampleRate: number, pcm: Uint8Array, speakers = false): vo
   const ac = audioContext()
   const buf = ac.createBuffer(1, samples.length, sampleRate)
   buf.getChannelData(0).set(samples)
-  playbackQueue.push(buf)
+  playback.queue.push(buf)
   void resumePlayback()
 }
 

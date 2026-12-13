@@ -153,7 +153,7 @@ describe('main-process wiring', () => {
     expect(readFileSync(join(repoRoot, 'docs/voice-in.md'), 'utf8')).toContain('ORDIS_SPEECH_DEBUG')
     expect(main).toContain('startOsPlayback')
     expect(main).toContain('voiceIn.noteAudioStarted()')
-    expect(main).toMatch(/function cancelSpeech\(\): void \{[\s\S]*?speechQueue\.cancel\(\)/)
+    expect(main).toMatch(/function cancelSpeech\(\): void \{[\s\S]*?cancelSpeechAndRenderer\(speechQueue, voiceStopper\)/) // queue.cancel() lives in speechRouting.ts, covered by speechRouting.test.ts
     expect(main).not.toMatch(/\n\s+cancelTtsQueue\(\)/) // only reachable through cancelSpeech
   })
 })
