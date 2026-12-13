@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { writeFileAtomic } from './atomicWrite'
-import { quarantineCorruptFile } from './quarantineCorrupt'
+import { preserveCorruptFile } from './quarantineCorrupt'
 import { ensureFileMode, ensurePrivateFileAndSidecars, PRIVATE_FILE_MODE } from './privateFile'
 import {
   createMemory,
@@ -20,6 +20,7 @@ export const MEMORY_FILE_MODE = PRIVATE_FILE_MODE
 export type MemoryMigrationResult =
   | 'missing'
   | 'quarantined'
+  | 'quarantine-failed'
   | 'already-current'
   | 'migrated'
   | 'backup-failed'
@@ -36,6 +37,8 @@ const defaultIo: MemoryIo = { writeFile: writeFileAtomic }
  * migration: copy first, never overwrite the copy, write nothing else if the copy fails, retry next start).
  *  1. Missing file -> fresh v2 memory, nothing written.
  *  2. Unparseable file -> quarantined as memory.json.corrupt-<ts> (existing behaviour), fresh memory.
+ *     If the rename fails, the bytes are copied to the same sidecar name instead. If neither works,
+ *     result is 'quarantine-failed' and the caller keeps memory RAM-only so memory.json is not overwritten.
  *  3. schemaVersion >= 2 -> loaded as is.
  *  4. v1 -> exact original bytes copied to `backupFile` (atomic, 0600) unless a copy already exists,
  *     then the additive v2 file is written atomically. If the copy fails, memory.json is left untouched
@@ -58,8 +61,9 @@ export function loadAndMigrateMemory(
     version = memorySchemaVersion(raw)
     memory = parseMemoryJson(raw)
   } catch {
-    quarantineCorruptFile(file, now)
+    const outcome = preserveCorruptFile(file, now)
     ensurePrivateFileAndSidecars(file)
+    if (outcome.kind === 'unpreserved') return { memory: createMemory(), result: 'quarantine-failed' }
     return { memory: createMemory(), result: 'quarantined' }
   }
   // Tighten a memory.json left at 0644 by an older build, and any existing pre-migration copy.
@@ -86,7 +90,7 @@ export function loadAndMigrateMemory(
  * written, so a v1 file that could not be upgraded (or whose pre-migration copy is missing) is never
  * overwritten by a later save. The next app start retries the upgrade.
  */
-export type MemoryDegradedReason = 'backup-failed' | 'write-failed' | 'load-failed'
+export type MemoryDegradedReason = 'backup-failed' | 'write-failed' | 'load-failed' | 'quarantine-failed'
 export interface MemoryDiskState {
   degraded: MemoryDegradedReason | null
 }
@@ -106,7 +110,12 @@ export function loadMemoryGuarded(
   state.degraded = null
   try {
     const { memory, result } = loadAndMigrateMemory(file, backupFile, now, io)
-    if (result === 'backup-failed' || result === 'write-failed') {
+    if (result === 'quarantine-failed') {
+      state.degraded = result
+      log(
+        'Ordis memory.json is corrupt and could not be moved or copied aside; memory is in-memory only this session and memory.json is left untouched'
+      )
+    } else if (result === 'backup-failed' || result === 'write-failed') {
       state.degraded = result
       log(
         result === 'backup-failed'

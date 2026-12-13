@@ -18,7 +18,7 @@ interface Rig {
   cancelSynthCalls: () => number
 }
 
-function rig(opts: { autoSynth?: boolean; player?: 'ok' | 'none' | 'reject-once'; lookahead?: number } = {}): Rig {
+function rig(opts: { autoSynth?: boolean; player?: 'ok' | 'none' | 'reject-once'; lookahead?: number; onPlay?: (info: PlayInfo) => void; onTiming?: () => void } = {}): Rig {
   const synthCalls: string[] = []
   const pending = new Map<string, (pcm: SpeechPcm | null) => void>()
   const plays: Rig['plays'] = []
@@ -55,7 +55,11 @@ function rig(opts: { autoSynth?: boolean; player?: 'ok' | 'none' | 'reject-once'
     cancelSynth: () => {
       cancelSynth += 1
     },
-    onPlay: (info) => infos.push(info),
+    onPlay: (info) => {
+      infos.push(info)
+      opts.onPlay?.(info)
+    },
+    onTiming: opts.onTiming,
     onSkip: (text, reason) => skips.push([text, reason])
   })
   return {
@@ -292,5 +296,146 @@ describe('SpeechQueue', () => {
   it('concatPcm joins in order', () => {
     expect([...concatPcm([clip(1, 2), clip(2, 1)]).pcm]).toEqual([1, 1, 2])
     expect(concatPcm([]).pcm.length).toBe(0)
+  })
+
+  it('keeps the player cancelable when onPlay throws, and reports the error', async () => {
+    let boom = true
+    const r = rig({
+      onPlay: () => {
+        if (boom) {
+          boom = false
+          throw new Error('onPlay exploded')
+        }
+      }
+    })
+    r.queue.enqueue('s1')
+    r.queue.enqueue('s2')
+    await tick()
+    expect(r.plays).toHaveLength(1)
+    expect(r.errors).toHaveLength(1)
+    expect(String(r.errors[0])).toMatch(/onPlay exploded/)
+    // The handle was registered before onPlay ran, so cancel() still stops it.
+    let stopped = false
+    void r.plays[0]!.handle.done.then(() => {
+      stopped = true
+    })
+    expect(r.queue.size).toBeGreaterThan(0)
+    r.queue.cancel()
+    await tick()
+    expect(stopped).toBe(true)
+    expect(r.queue.size).toBe(0)
+    // Lifecycle is intact: the queue plays the next turn and drains.
+    r.queue.enqueue('s3')
+    await tick()
+    expect(r.plays).toHaveLength(2)
+    r.plays[1]!.finish()
+    await tick()
+    await expect(r.queue.idle()).resolves.toBeUndefined()
+  })
+
+  it('does not overlap players or lose later sentences when onPlay throws', async () => {
+    const r = rig({
+      autoSynth: false,
+      onPlay: (info) => {
+        if (info.firstOfTurn) throw new Error('first onPlay fails')
+      }
+    })
+    r.queue.enqueue('s1')
+    r.queue.enqueue('s2')
+    await tick()
+    r.resolveSynth('s1', clip(1))
+    await tick()
+    expect(r.plays).toHaveLength(1)
+    expect(r.errors).toHaveLength(1)
+    r.resolveSynth('s2', clip(2))
+    await tick()
+    expect(r.plays).toHaveLength(1) // s2 waits for s1's player, as without the throw
+    r.plays[0]!.finish()
+    await tick()
+    expect(r.plays).toHaveLength(2)
+    expect(r.plays[1]!.tags).toEqual([2])
+    r.plays[1]!.finish()
+    await tick()
+    expect(r.queue.size).toBe(0)
+  })
+
+  it('does not let an onTiming throw orphan the player either', async () => {
+    const r = rig({
+      onTiming: () => {
+        throw new Error('timing exploded')
+      }
+    })
+    r.queue.enqueue('s1')
+    await tick()
+    expect(r.plays).toHaveLength(1)
+    expect(r.errors.length).toBeGreaterThan(0)
+    let stopped = false
+    void r.plays[0]!.handle.done.then(() => {
+      stopped = true
+    })
+    r.queue.cancel()
+    await tick()
+    expect(stopped).toBe(true)
+  })
+
+  describe('streams', () => {
+    it('a stream enqueues normally while it is current', async () => {
+      const r = rig()
+      const s = r.queue.beginStream()
+      expect(s.active).toBe(true)
+      expect(s.enqueue('s1')).toBe(true)
+      await tick()
+      expect(r.synthCalls).toEqual(['s1'])
+      expect(r.plays).toHaveLength(1)
+    })
+
+    it('drops chunks from a stream after cancel()', async () => {
+      const r = rig()
+      const old = r.queue.beginStream()
+      old.enqueue('s1')
+      await tick()
+      r.queue.cancel()
+      expect(old.active).toBe(false)
+      expect(old.enqueue('s2')).toBe(false)
+      await tick()
+      expect(r.synthCalls).toEqual(['s1'])
+      expect(r.plays).toHaveLength(1)
+      expect(r.queue.size).toBe(0)
+    })
+
+    it('a late chunk from the older reply cannot enter the newer reply', async () => {
+      const r = rig()
+      const older = r.queue.beginStream()
+      older.enqueue('s1')
+      await tick()
+      r.queue.cancel() // new reply starts
+      const newer = r.queue.beginStream()
+      newer.enqueue('s2')
+      older.enqueue('s9') // late token from the old reply
+      await tick()
+      expect(r.synthCalls).toEqual(['s1', 's2'])
+      expect(newer.active).toBe(true)
+      expect(older.active).toBe(false)
+    })
+
+    it('unscoped enqueue still works after a cancel', async () => {
+      const r = rig()
+      r.queue.cancel()
+      r.queue.enqueue('s1')
+      await tick()
+      expect(r.synthCalls).toEqual(['s1'])
+    })
+
+    it('draining naturally does not make a stream stale', async () => {
+      const r = rig()
+      const s = r.queue.beginStream()
+      s.enqueue('s1')
+      await tick()
+      r.plays[0]!.finish()
+      await tick()
+      expect(r.queue.size).toBe(0)
+      expect(s.active).toBe(true)
+      expect(s.enqueue('s2')).toBe(true)
+    })
   })
 })

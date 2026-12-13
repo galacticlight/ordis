@@ -3,12 +3,45 @@
 export const CONFIRM_TIMEOUT_MS = 30_000
 /** Ignore Enter this long after the prompt appears, so a keypress that was already in flight cannot approve. */
 export const CONFIRM_ARM_MS = 400
-const MAX_SUMMARY = 90
+/**
+ * Upper bound on the summary shown in a confirm prompt (confinement audit S3: the old 90-char cut hid the target).
+ * The caption box scrolls after 6 lines (overlay.css .caption max-height), so the full action is reachable.
+ * Only a pathological summary is shortened, and then from the MIDDLE with an explicit count, so both the action
+ * (start) and the target (end, e.g. a file name) stay visible and nothing is dropped silently.
+ */
+export const MAX_CONFIRM_SUMMARY = 1000
 
-export function confirmCaption(summary: string): string {
-  const flat = summary.replace(/\s+/g, ' ').trim()
-  const text = flat.length > MAX_SUMMARY ? `${flat.slice(0, MAX_SUMMARY - 1)}…` : flat
-  return `Confirm: ${text}. Enter = yes, Esc = no.`
+/**
+ * C0/C1 controls, zero-width and bidi override/isolate characters. A bidi override (U+202E) can make
+ * "txt.exe" read as "exe.txt"; these are shown as visible [U+XXXX] markers instead of being rendered.
+ */
+// eslint-disable-next-line no-control-regex
+const INVISIBLE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u200B-\u200F\u2028\u2029\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/g
+
+/** Flatten whitespace and make invisible or direction-changing characters visible. */
+export function visibleConfirmText(text: string): string {
+  return text
+    .replace(/[\t\n\r]+/g, ' ')
+    .replace(INVISIBLE, (ch) => `[U+${ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}]`)
+    .replace(/ +/g, ' ')
+    .trim()
+}
+
+/** Keep head and tail; replace the middle with an explicit marker. Never cuts silently. */
+export function elideMiddle(text: string, max = MAX_CONFIRM_SUMMARY): string {
+  if (text.length <= max) return text
+  const hidden = text.length - max
+  const marker = ` … [${hidden} characters hidden] … `
+  const keep = Math.max(0, max - marker.length)
+  const head = Math.ceil(keep / 2)
+  const tail = keep - head
+  return `${text.slice(0, head)}${marker}${tail > 0 ? text.slice(-tail) : ''}`
+}
+
+export function confirmCaption(summary: string, toolName?: string): string {
+  const text = elideMiddle(visibleConfirmText(summary))
+  const tool = toolName ? visibleConfirmText(toolName) : ''
+  return tool ? `Confirm (${tool}): ${text}. Enter = yes, Esc = no.` : `Confirm: ${text}. Enter = yes, Esc = no.`
 }
 
 export interface ConfirmKey {
