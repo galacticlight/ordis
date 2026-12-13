@@ -215,6 +215,14 @@ describe('runAgentLoop drops tool_call markup from text (eval D-2)', () => {
     expect(r.text.trim()).toBe('Answer.')
   })
 
+  it('text held back at the end of a round (a trailing "<") is released, not lost', async () => {
+    const s = scripted([[text('Is 2 '), text('<')]])
+    const shown: string[] = []
+    const r = await runAgentLoop({ stream: s.stream, executor, messages, onText: (t) => shown.push(t) })
+    expect(r.text).toBe('Is 2 <')
+    expect(shown.join('')).toBe('Is 2 <')
+  })
+
   it('plain text and angle brackets pass through unchanged', async () => {
     const s = scripted([[text('3 < 5 and '), text('5 > 3.')]])
     const r = await runAgentLoop({ stream: s.stream, executor, messages })
