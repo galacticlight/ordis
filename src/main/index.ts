@@ -6,7 +6,8 @@ import { pathToFileURL } from 'node:url'
 import type { AppSettings, ChatMessage, PublicSettings } from '../shared/types'
 import { DEFAULT_MEMORY, DEFAULT_SETTINGS, OVERLAY_REASONING_EFFORT, type OperatorMemory } from '../shared/types'
 import { BLANK_REPLY_LINE, canonicalReply, composeMessages, greeting, isBlankReply, LiveCaptionGuard, newMessage, offlineReply, streamText } from '../shared/personality/engine'
-import { loadPersonalityPack } from '../shared/personality/pack'
+import { loadPersonalityPack, setActiveCharacterProfile } from '../shared/personality/pack'
+import { applyCharacterProfileSettings, effectiveCharacterProfile } from '../shared/personality/profiles'
 import { guardOutgoing } from '../shared/personality/traps'
 import {
   addProposals,
@@ -856,6 +857,12 @@ function registerIpc(): void {
     if (typeof patch.cephalonVoiceEnabled === 'boolean') next.cephalonVoiceEnabled = patch.cephalonVoiceEnabled
     if (patch.cephalonVoiceIntensity !== undefined) next.cephalonVoiceIntensity = clampCephalonIntensity(patch.cephalonVoiceIntensity)
     if (typeof patch.agentToolsEnabled === 'boolean') next.agentToolsEnabled = patch.agentToolsEnabled
+    // Character profiles (opt-in, off by default): only non-default values are stored.
+    applyCharacterProfileSettings(
+      next,
+      typeof patch.characterProfilesEnabled === 'boolean' ? patch.characterProfilesEnabled : next.characterProfilesEnabled,
+      patch.characterProfile !== undefined ? patch.characterProfile : next.characterProfile
+    )
     // G6 release gate: stays false while VOICE_IN_RELEASED is false (src/shared/voice/policy.ts).
     next.voiceInEnabled = effectiveVoiceIn(typeof patch.voiceInEnabled === 'boolean' ? patch.voiceInEnabled : next.voiceInEnabled)
     if (patch.voiceInWhisperModel !== undefined) {
@@ -879,6 +886,7 @@ function registerIpc(): void {
     overlay?.setAlwaysOnTop(settings.alwaysOnTop, 'screen-saver')
     setInteractive(interactive)
     if (!settings.voiceOutEnabled) cancelSpeech()
+    setActiveCharacterProfile(effectiveCharacterProfile(settings.characterProfilesEnabled, settings.characterProfile))
     sendOverlay('ordis:settings', toPublicSettings(settings))
     sendOverlay('ordis:captions', settings.captionsEnabled)
     return toPublicSettings(settings)
@@ -1024,6 +1032,8 @@ if (!gotLock) {
   void app.whenReady().then(() => {
     loadPersonalityPack(personalityDir())
     settings = loadSettings()
+    // Off (the default) keeps 'ordis', the unmodified ordis.v1.yaml pack.
+    setActiveCharacterProfile(effectiveCharacterProfile(settings.characterProfilesEnabled, settings.characterProfile))
     memory = loadMemory()
     history = loadHistory()
     pendingProposals = loadProposals()

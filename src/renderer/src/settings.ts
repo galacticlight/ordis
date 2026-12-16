@@ -2,6 +2,7 @@ import './settings.css'
 import { harborLinkCue } from '../../shared/harborCue'
 import { HARBOR_API_BASE_URL, HARBOR_MODEL, type PublicSettings } from '../../shared/types'
 import { WHISPER_MODEL_IDS, WHISPER_MODEL_INFO, type VoiceInWhisperModel } from '../../shared/voice/whisperModels'
+import { parseCharacterProfile } from '../../shared/personality/profiles'
 
 const OPENAI_API_BASE_URL = 'https://api.openai.com/v1'
 const OPENAI_MODEL = 'gpt-4o-mini'
@@ -17,6 +18,8 @@ const agentToolsEnabled = document.getElementById('agentToolsEnabled') as HTMLIn
 const voiceOutEnabled = document.getElementById('voiceOutEnabled') as HTMLInputElement
 const cephalonVoiceEnabled = document.getElementById('cephalonVoiceEnabled') as HTMLInputElement
 const cephalonVoiceIntensity = document.getElementById('cephalonVoiceIntensity') as HTMLInputElement
+const characterProfilesEnabled = document.getElementById('characterProfilesEnabled') as HTMLInputElement
+const characterProfile = document.getElementById('characterProfile') as HTMLSelectElement
 const rootsList = document.getElementById('roots') as HTMLDivElement
 const addRootBtn = document.getElementById('addRoot') as HTMLButtonElement
 const voiceInSection = document.getElementById('voiceInSection') as HTMLDivElement
@@ -129,6 +132,9 @@ function applyPreset(id: string): void {
 }
 
 preset.addEventListener('change', () => applyPreset(preset.value))
+characterProfilesEnabled.addEventListener('change', () => {
+  characterProfile.disabled = !characterProfilesEnabled.checked
+})
 apiBaseUrl.addEventListener('input', () => {
   preset.value = detectPreset(apiBaseUrl.value.trim(), model.value.trim())
 })
@@ -148,6 +154,9 @@ async function load(): Promise<void> {
   cephalonVoiceEnabled.checked = s.cephalonVoiceEnabled
   cephalonVoiceIntensity.value = String(Math.round(s.cephalonVoiceIntensity * 100))
   agentToolsEnabled.checked = s.agentToolsEnabled
+  characterProfilesEnabled.checked = s.characterProfilesEnabled === true
+  characterProfile.value = parseCharacterProfile(s.characterProfile)
+  characterProfile.disabled = !characterProfilesEnabled.checked
   renderRoots(s)
   // G6: the push-to-talk controls only appear once the Operator releases voice-in.
   voiceInSection.hidden = !s.voiceInReleased
@@ -169,6 +178,8 @@ saveBtn.addEventListener('click', async () => {
     cephalonVoiceEnabled: cephalonVoiceEnabled.checked,
     cephalonVoiceIntensity: Number(cephalonVoiceIntensity.value) / 100,
     agentToolsEnabled: agentToolsEnabled.checked,
+    characterProfilesEnabled: characterProfilesEnabled.checked,
+    characterProfile: parseCharacterProfile(characterProfile.value),
     voiceInEnabled: voiceInEnabled.checked,
     voiceInWhisperModel: voiceInWhisperModel.value as VoiceInWhisperModel
   }

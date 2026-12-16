@@ -10,6 +10,8 @@ import { CaptionFollow } from './captionFollow'
 import { CephalonGraph } from './cephalonGraph'
 import { RendererPlayback } from './rendererPlayback'
 import { cephalonEffectActive, cephalonGraphParams } from '../../shared/audio/cephalonVoice'
+import { characterVoiceParams, effectiveCharacterProfile } from '../../shared/personality/profiles'
+import { ProfileTheme } from './profileTheme'
 
 function must<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id)
@@ -32,6 +34,8 @@ const harborCue = must<HTMLDivElement>('harbor-cue')
 const btnPtt = must<HTMLButtonElement>('btn-ptt')
 
 const scene = new OrdisAvatar(canvas, { renderPath: OrdisAvatar.resolveRenderPath() })
+// Character profiles (opt-in): themes the avatar and overlay chrome from outside the sealed files. No-op while off.
+const profileTheme = new ProfileTheme(scene, document.documentElement.style)
 let captionsEnabled = true
 let spoken = ''
 let audioCtx: AudioContext | null = null
@@ -47,7 +51,7 @@ function audioContext(): AudioContext {
 
 function graphFor(ac: AudioContext): CephalonGraph {
   if (!cephalonGraph) cephalonGraph = new CephalonGraph(ac)
-  cephalonGraph.apply(cephalonGraphParams(cephalonIntensity))
+  cephalonGraph.apply(characterVoiceParams(cephalonGraphParams(cephalonIntensity), profileTheme.profile))
   return cephalonGraph
 }
 
@@ -165,7 +169,10 @@ function applyHarborCue(settings: PublicSettings): void {
   ptt.setEnabled(settings.voiceInReleased && settings.voiceInEnabled)
   cephalonOn = cephalonEffectActive(settings.cephalonVoiceEnabled, settings.cephalonVoiceIntensity)
   cephalonIntensity = settings.cephalonVoiceIntensity
-  if (audioCtx && cephalonGraph) cephalonGraph.apply(cephalonGraphParams(cephalonIntensity))
+  profileTheme.apply(effectiveCharacterProfile(settings.characterProfilesEnabled, settings.characterProfile))
+  if (audioCtx && cephalonGraph) {
+    cephalonGraph.apply(characterVoiceParams(cephalonGraphParams(cephalonIntensity), profileTheme.profile))
+  }
 }
 
 const ptt = createPushToTalk(btnPtt, {

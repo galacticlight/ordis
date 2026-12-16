@@ -60,6 +60,15 @@
         <input id="cephalonVoiceIntensity" type="range" min="0" max="100" value="50" step="1" />
       </label>
       <p class="hint">A subtle warble and comms tint on steward TTS, on by default. A brief flutter may color a theatrical caps slip. Turn it off to use the native player only.</p>
+      <label class="check"><input id="characterProfilesEnabled" type="checkbox" /> Character profiles (off keeps today’s Ordis)</label>
+      <label>Profile
+        <select id="characterProfile" disabled>
+          <option value="ordis" selected>Ordis</option>
+          <option value="ship-cephalon">Ship Cephalon</option>
+          <option value="avatar">Avatar</option>
+        </select>
+      </label>
+      <p class="hint">A persona skin: cube colours, overlay accents, voice tint, and personality. Same model, same safety rules, all on this Mac.</p>
       <div id="voiceInSection" hidden>
         <label class="check" id="voiceInRow">
           <input id="voiceInEnabled" type="checkbox" /> Push-to-talk (hold Option or the mic button; on-device whisper.cpp + Silero VAD)

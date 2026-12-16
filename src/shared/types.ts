@@ -3,6 +3,7 @@ export type { VoiceInWhisperModel } from './voice/whisperModels'
 export { DEFAULT_VOICE_IN_WHISPER_MODEL, WHISPER_MODEL_IDS } from './voice/whisperModels'
 import type { LocalBackend } from './llm/localEndpoint'
 import type { LocalProfileId } from './llm/localProfiles'
+import type { CharacterProfileSettings } from './personality/profiles'
 
 export type CompanionStatus = 'idle' | 'listening' | 'thinking' | 'speaking'
 
@@ -34,7 +35,7 @@ export interface LlmSettings {
   localModel: string
 }
 
-export interface OverlaySettings {
+export interface OverlaySettings extends CharacterProfileSettings {
   alwaysOnTop: boolean
   clickThroughIdle: boolean
   captionsEnabled: boolean
@@ -157,7 +158,8 @@ export const SIGNATURE_LINE =
 
 export const NORTH_STAR = SIGNATURE_LINE
 
-export interface PublicSettings {
+/** Character profile keys (profiles.ts) are optional and present only when not at their defaults. */
+export interface PublicSettings extends CharacterProfileSettings {
   apiBaseUrl: string
   model: string
   temperature: number
