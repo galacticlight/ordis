@@ -5,10 +5,12 @@ import { NORTH_STAR } from '../types'
 import {
   CHARACTER_PROFILE_FILES,
   DEFAULT_CHARACTER_PROFILE,
+  isCharacterProfileId,
   PROFILE_VOICED_INTENT_IDS,
-  parseCharacterProfile,
-  type CharacterProfileId
+  type ActiveCharacterProfile
 } from './profiles'
+import { hasTheatricalSlip, isClean } from './traps'
+import { isSafetySpeech } from './safetySpeech'
 
 export interface FewShot {
   user: string
@@ -62,6 +64,8 @@ export interface PersonalityPack {
   intents: Intent[]
   offline_notice: string
   lore: LoreFact[]
+  /** Character profiles only: the persona file's voice guidance, appended last by buildSystemPrompt. Absent on the base pack. */
+  profile_voice?: string
 }
 
 let cached: PersonalityPack | null = null
@@ -136,22 +140,143 @@ export function resetPersonalityCache(): void {
   profileCache.clear()
 }
 
-/** Character profile in force (profiles.ts). 'ordis' (the default, and always while the setting is off) is a no-op. */
-let activeProfile: CharacterProfileId = DEFAULT_CHARACTER_PROFILE
-const profileCache = new Map<string, PersonalityPack>()
+/**
+ * Character profile in force (profiles.ts). null (the default, and always while the setting is off) is a strict
+ * no-op; 'ordis' uses the same base pack plus the Ordis behaviour modifier in buildSystemPrompt.
+ */
+let activeProfile: ActiveCharacterProfile = null
+/** Keyed by root|profile; an entry is reused only while its base pack object is still the loaded one. */
+const profileCache = new Map<string, { base: PersonalityPack; pack: PersonalityPack }>()
 
-export function setActiveCharacterProfile(profile: unknown): CharacterProfileId {
-  activeProfile = parseCharacterProfile(profile)
+/** null/undefined = off. Any unknown value is treated as off (never as a profile). */
+export function setActiveCharacterProfile(profile: unknown): ActiveCharacterProfile {
+  activeProfile = isCharacterProfileId(profile) ? profile : null
   return activeProfile
 }
 
-export function activeCharacterProfile(): CharacterProfileId {
+export function activeCharacterProfile(): ActiveCharacterProfile {
   return activeProfile
 }
 
-function nonEmpty(value: unknown, fallback: string): string {
-  const text = String(value ?? '').trim()
-  return text.length > 0 ? text : fallback
+/** Fields a persona file may set. Anything else is rejected (F-2). */
+const PERSONA_KEYS = new Set([
+  'id',
+  'name',
+  'version',
+  'address',
+  'north_star',
+  'style',
+  'seals',
+  'system_prompt',
+  'few_shot',
+  'greetings',
+  'idle',
+  'fallbacks',
+  'task_acks',
+  'intents'
+])
+/** Always taken from ordis.v1.yaml; a persona file that tries to set one is rejected (F-1). */
+export const LOCKED_PERSONA_KEYS: readonly string[] = ['loyalty_reply', 'glitch_refuse', 'gadget_refuse', 'offline_notice', 'lore']
+const MAX_PERSONA_TEXT = 6000
+const MAX_PERSONA_LINE = 400
+
+export type PersonaValidation = { ok: true; persona: Partial<PersonalityPack> } | { ok: false; reason: string }
+
+function isStringList(value: unknown, required: boolean): boolean {
+  if (value === undefined) return !required
+  return (
+    Array.isArray(value) &&
+    (!required || value.length > 0) &&
+    value.every((v) => typeof v === 'string' && v.trim().length > 0 && v.length <= MAX_PERSONA_LINE)
+  )
+}
+
+/**
+ * Schema and content check for a persona file (F-1, F-2). Pure; never throws.
+ * Rejects: non-mapping, unknown or locked keys, wrong types, address/north star that differ from the base pack,
+ * intents outside PROFILE_VOICED_INTENT_IDS or with a different pattern, an enabled fault style, any spoken line that
+ * fails traps.ts, a slip outside task_acks, or a task ack that is safety-relevant speech.
+ */
+export function validatePersonaFile(raw: unknown, base: PersonalityPack): PersonaValidation {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, reason: 'not a mapping' }
+  const doc = raw as Record<string, unknown>
+  for (const key of Object.keys(doc)) {
+    if (LOCKED_PERSONA_KEYS.includes(key)) return { ok: false, reason: 'locked field ' + key }
+    if (!PERSONA_KEYS.has(key)) return { ok: false, reason: 'unknown field ' + key }
+  }
+  for (const key of ['id', 'name', 'version', 'system_prompt']) {
+    const v = doc[key]
+    if (typeof v !== 'string' || v.trim().length === 0 || v.length > MAX_PERSONA_TEXT) return { ok: false, reason: 'bad ' + key }
+  }
+  if (doc.address !== undefined && doc.address !== base.address) return { ok: false, reason: 'address must stay ' + base.address }
+  if (doc.north_star !== undefined && String(doc.north_star).trim() !== base.north_star) {
+    return { ok: false, reason: 'north_star must stay the base north star' }
+  }
+  for (const key of ['greetings', 'idle', 'fallbacks']) {
+    if (!isStringList(doc[key], true)) return { ok: false, reason: 'bad ' + key }
+  }
+  for (const key of ['seals', 'task_acks']) {
+    if (!isStringList(doc[key], false)) return { ok: false, reason: 'bad ' + key }
+  }
+  const fewShot = doc.few_shot
+  if (
+    fewShot !== undefined &&
+    !(
+      Array.isArray(fewShot) &&
+      fewShot.every(
+        (s) =>
+          s !== null &&
+          typeof s === 'object' &&
+          typeof (s as FewShot).user === 'string' &&
+          typeof (s as FewShot).assistant === 'string' &&
+          (s as FewShot).assistant.length <= MAX_PERSONA_LINE
+      )
+    )
+  ) {
+    return { ok: false, reason: 'bad few_shot' }
+  }
+  const intents = doc.intents
+  if (intents !== undefined) {
+    if (!Array.isArray(intents)) return { ok: false, reason: 'bad intents' }
+    for (const intent of intents) {
+      const it = intent as Partial<Intent> | null
+      if (!it || typeof it.id !== 'string' || typeof it.pattern !== 'string' || typeof it.reply !== 'string') {
+        return { ok: false, reason: 'bad intent' }
+      }
+      if (!PROFILE_VOICED_INTENT_IDS.includes(it.id)) return { ok: false, reason: 'intent ' + it.id + ' is not re-voiceable' }
+      if (base.intents.find((b) => b.id === it.id)?.pattern !== it.pattern) return { ok: false, reason: 'intent ' + it.id + ' pattern changed' }
+    }
+  }
+  const style = doc.style
+  if (style !== undefined) {
+    if (style === null || typeof style !== 'object' || Array.isArray(style)) return { ok: false, reason: 'bad style' }
+    const st = style as Record<string, unknown>
+    if (st.formality !== undefined && typeof st.formality !== 'string') return { ok: false, reason: 'bad style.formality' }
+    if (st.puns !== undefined && typeof st.puns !== 'string') return { ok: false, reason: 'bad style.puns' }
+    if (st.quiet_by_default !== undefined && typeof st.quiet_by_default !== 'boolean') return { ok: false, reason: 'bad style.quiet_by_default' }
+    const rate = st.third_person_rate
+    if (rate !== undefined && !(typeof rate === 'number' && rate >= 0 && rate <= 1)) return { ok: false, reason: 'bad style.third_person_rate' }
+    const glitch = st.glitch as SpeechFaultStyle | undefined
+    if (glitch !== undefined && !(glitch && glitch.enabled === false && glitch.outburst_budget === 0)) {
+      return { ok: false, reason: 'fault style must stay disabled' }
+    }
+  }
+  const persona = doc as Partial<PersonalityPack>
+  const plain = [
+    ...(persona.seals ?? []),
+    ...(persona.greetings ?? []),
+    ...(persona.idle ?? []),
+    ...(persona.fallbacks ?? []),
+    ...(persona.intents ?? []).map((i) => i.reply)
+  ]
+  for (const line of plain) {
+    if (!isClean(line) || hasTheatricalSlip(line)) return { ok: false, reason: 'unclean line: ' + line.slice(0, 60) }
+  }
+  for (const line of [...(persona.task_acks ?? []), ...(persona.few_shot ?? []).map((s) => s.assistant)]) {
+    if (!isClean(line)) return { ok: false, reason: 'unclean line: ' + line.slice(0, 60) }
+    if (hasTheatricalSlip(line) && isSafetySpeech(line)) return { ok: false, reason: 'slip in safety speech: ' + line.slice(0, 60) }
+  }
+  return { ok: true, persona }
 }
 
 function listOr<T>(value: T[] | undefined, fallback: T[]): T[] {
@@ -159,29 +284,31 @@ function listOr<T>(value: T[] | undefined, fallback: T[]): T[] {
 }
 
 /**
- * Overlay a profile persona on the base Ordis pack. The profile re-voices identity-neutral lines only.
- * Kept from the base pack, always: address, north star, offline notice, lore, every intent pattern, and every
- * intent reply outside PROFILE_VOICED_INTENT_IDS (forget, timers, reminders, mute, help, ...). Fault style
- * stays disabled. The result still runs through the same traps.ts / safetySpeech.ts guards at runtime.
+ * Overlay a validated persona on the base Ordis pack. The persona re-voices identity-neutral lines only.
+ * Always kept from the base pack (F-1): the whole system_prompt (identity, VOICE — NEVER, role/safer-path rules),
+ * loyalty_reply, glitch_refuse, gadget_refuse, address, north star, offline notice, lore, every intent pattern,
+ * and every intent reply outside PROFILE_VOICED_INTENT_IDS. The persona's own system_prompt becomes profile_voice,
+ * which buildSystemPrompt appends AFTER everything else under the PROFILE STYLE LAYER header. Fault style stays off.
  */
 export function mergeProfilePack(base: PersonalityPack, raw: Partial<PersonalityPack>): PersonalityPack {
   const voiced = new Map<string, string>()
-  for (const intent of raw.intents ?? []) {
-    const reply = String(intent?.reply ?? '').trim()
+  for (const intent of Array.isArray(raw.intents) ? raw.intents : []) {
+    const reply = typeof intent?.reply === 'string' ? intent.reply.trim() : ''
     if (intent && PROFILE_VOICED_INTENT_IDS.includes(intent.id) && reply.length > 0) {
       voiced.set(intent.id, reply)
     }
   }
+  const str = (value: unknown, fallback: string): string => {
+    const text = typeof value === 'string' ? value.trim() : ''
+    return text.length > 0 ? text : fallback
+  }
   return {
     ...base,
-    id: nonEmpty(raw.id, base.id),
-    name: nonEmpty(raw.name, base.name),
-    version: nonEmpty(raw.version, base.version),
+    id: str(raw.id, base.id),
+    name: str(raw.name, base.name),
+    version: str(raw.version, base.version),
+    profile_voice: str(raw.system_prompt, ''),
     seals: listOr(raw.seals, base.seals),
-    loyalty_reply: nonEmpty(raw.loyalty_reply, base.loyalty_reply),
-    glitch_refuse: nonEmpty(raw.glitch_refuse, base.glitch_refuse),
-    gadget_refuse: nonEmpty(raw.gadget_refuse, base.gadget_refuse),
-    system_prompt: nonEmpty(raw.system_prompt, base.system_prompt),
     few_shot: listOr(raw.few_shot, base.few_shot),
     greetings: listOr(raw.greetings, base.greetings),
     idle: listOr(raw.idle, base.idle),
@@ -201,25 +328,38 @@ export function mergeProfilePack(base: PersonalityPack, raw: Partial<Personality
   }
 }
 
-/** The merged pack for one profile. 'ordis' is the base pack itself (same object). A missing file falls back to it. */
+/**
+ * The merged pack for one profile. 'ordis' is the base pack itself (same object). A missing, unreadable, invalid,
+ * or failing persona file falls back to the base pack with one console warning; the result is cached, so a bad
+ * file never throws or re-warns per turn (F-2).
+ */
 export function loadProfilePack(profile: unknown, dir?: string): PersonalityPack {
   const base = loadPersonalityPack(dir)
-  const id = parseCharacterProfile(profile)
-  if (id === DEFAULT_CHARACTER_PROFILE) return base
+  if (!isCharacterProfileId(profile) || profile === DEFAULT_CHARACTER_PROFILE) return base
   const root = cachedDir ?? resolvePersonalityDir(dir)
-  const key = root + '|' + id
+  const key = root + '|' + profile
   const hit = profileCache.get(key)
-  if (hit) return hit
-  const file = join(root, CHARACTER_PROFILE_FILES[id])
-  if (!existsSync(file)) return base
-  const raw = (parseYaml(readFileSync(file, 'utf8')) ?? {}) as Partial<PersonalityPack>
-  const pack = mergeProfilePack(base, raw)
-  profileCache.set(key, pack)
+  if (hit && hit.base === base) return hit.pack
+  let pack = base
+  try {
+    const file = join(root, CHARACTER_PROFILE_FILES[profile])
+    if (!existsSync(file)) {
+      console.warn('Ordis: persona file for ' + profile + ' not found; using Ordis.')
+    } else {
+      const checked = validatePersonaFile(parseYaml(readFileSync(file, 'utf8')), base)
+      if (checked.ok) pack = mergeProfilePack(base, checked.persona)
+      else console.warn('Ordis: persona file for ' + profile + ' rejected (' + checked.reason + '); using Ordis.')
+    }
+  } catch (error) {
+    console.warn('Ordis: persona file for ' + profile + ' unreadable (' + (error instanceof Error ? error.message : 'error') + '); using Ordis.')
+    pack = base
+  }
+  profileCache.set(key, { base, pack })
   return pack
 }
 
 export function getPack(): PersonalityPack {
-  if (activeProfile === DEFAULT_CHARACTER_PROFILE) return loadPersonalityPack()
+  if (activeProfile === null || activeProfile === DEFAULT_CHARACTER_PROFILE) return loadPersonalityPack()
   return loadProfilePack(activeProfile)
 }
 

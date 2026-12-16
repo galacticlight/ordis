@@ -7,7 +7,7 @@ import type { AppSettings, ChatMessage, PublicSettings } from '../shared/types'
 import { DEFAULT_MEMORY, DEFAULT_SETTINGS, OVERLAY_REASONING_EFFORT, type OperatorMemory } from '../shared/types'
 import { BLANK_REPLY_LINE, canonicalReply, composeMessages, greeting, isBlankReply, LiveCaptionGuard, newMessage, offlineReply, streamText } from '../shared/personality/engine'
 import { loadPersonalityPack, setActiveCharacterProfile } from '../shared/personality/pack'
-import { applyCharacterProfileSettings, effectiveCharacterProfile } from '../shared/personality/profiles'
+import { activeCharacterProfileFor, applyCharacterProfileSettings, resolveCharacterProfilePatch } from '../shared/personality/profiles'
 import { guardOutgoing } from '../shared/personality/traps'
 import {
   addProposals,
@@ -858,11 +858,8 @@ function registerIpc(): void {
     if (patch.cephalonVoiceIntensity !== undefined) next.cephalonVoiceIntensity = clampCephalonIntensity(patch.cephalonVoiceIntensity)
     if (typeof patch.agentToolsEnabled === 'boolean') next.agentToolsEnabled = patch.agentToolsEnabled
     // Character profiles (opt-in, off by default): only non-default values are stored.
-    applyCharacterProfileSettings(
-      next,
-      typeof patch.characterProfilesEnabled === 'boolean' ? patch.characterProfilesEnabled : next.characterProfilesEnabled,
-      patch.characterProfile !== undefined ? patch.characterProfile : next.characterProfile
-    )
+    const profilePatch = resolveCharacterProfilePatch(patch, next)
+    applyCharacterProfileSettings(next, profilePatch.enabled, profilePatch.profile)
     // G6 release gate: stays false while VOICE_IN_RELEASED is false (src/shared/voice/policy.ts).
     next.voiceInEnabled = effectiveVoiceIn(typeof patch.voiceInEnabled === 'boolean' ? patch.voiceInEnabled : next.voiceInEnabled)
     if (patch.voiceInWhisperModel !== undefined) {
@@ -886,7 +883,7 @@ function registerIpc(): void {
     overlay?.setAlwaysOnTop(settings.alwaysOnTop, 'screen-saver')
     setInteractive(interactive)
     if (!settings.voiceOutEnabled) cancelSpeech()
-    setActiveCharacterProfile(effectiveCharacterProfile(settings.characterProfilesEnabled, settings.characterProfile))
+    setActiveCharacterProfile(activeCharacterProfileFor(settings.characterProfilesEnabled, settings.characterProfile))
     sendOverlay('ordis:settings', toPublicSettings(settings))
     sendOverlay('ordis:captions', settings.captionsEnabled)
     return toPublicSettings(settings)
@@ -984,7 +981,9 @@ function registerIpc(): void {
   })
   ipcMain.handle('overlay:ready', (e) => {
     if (!allowed('overlay:ready', e)) return
-    const greetingText = greeting()
+    // F-5: the greeting goes through the same output filter as every other canned line. All shipped greetings are
+    // clean (tests/characterProfiles.test.ts), so the filter returns them unchanged.
+    const greetingText = guardOutgoing(greeting())
     pendingGreeting = greetingText
     sendOverlay('ordis:greeting', greetingText)
     sendOverlay('ordis:status', 'idle')
@@ -1032,8 +1031,8 @@ if (!gotLock) {
   void app.whenReady().then(() => {
     loadPersonalityPack(personalityDir())
     settings = loadSettings()
-    // Off (the default) keeps 'ordis', the unmodified ordis.v1.yaml pack.
-    setActiveCharacterProfile(effectiveCharacterProfile(settings.characterProfilesEnabled, settings.characterProfile))
+    // Off (the default) is null: the unmodified ordis.v1.yaml pack and today's prompt.
+    setActiveCharacterProfile(activeCharacterProfileFor(settings.characterProfilesEnabled, settings.characterProfile))
     memory = loadMemory()
     history = loadHistory()
     pendingProposals = loadProposals()

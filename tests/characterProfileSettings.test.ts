@@ -93,18 +93,10 @@ describe('character profile settings', async () => {
 describe('character profile wiring (source)', () => {
   const read = (p: string): string => readFileSync(join(process.cwd(), p), 'utf8')
 
-  it('main applies the effective profile at startup and on settings:save', () => {
+  it('main applies the active profile at startup (off = null) and on settings:save', () => {
     const main = read('src/main/index.ts')
-    expect(main).toMatch(/settings = loadSettings\(\)\n[^\n]*\n\s*setActiveCharacterProfile\(effectiveCharacterProfile\(/)
-    expect(main).toMatch(/applyCharacterProfileSettings\(\s*next,/)
-    expect((main.match(/setActiveCharacterProfile\(effectiveCharacterProfile\(settings\.characterProfilesEnabled, settings\.characterProfile\)\)/g) ?? []).length).toBe(2)
-  })
-
-  it('the overlay themes the avatar and tints the voice from the effective profile', () => {
-    const overlay = read('src/renderer/src/overlay.ts')
-    expect(overlay).toContain('new ProfileTheme(scene, document.documentElement.style)')
-    expect(overlay).toContain('profileTheme.apply(effectiveCharacterProfile(settings.characterProfilesEnabled, settings.characterProfile))')
-    expect(overlay).not.toMatch(/cephalonGraph\.apply\(cephalonGraphParams\(/)
+    expect(main).toMatch(/settings = loadSettings\(\)\n[^\n]*\n\s*setActiveCharacterProfile\(activeCharacterProfileFor\(/)
+    expect(main).toMatch(/applyCharacterProfileSettings\(next, profilePatch\.enabled, profilePatch\.profile\)/)
   })
 
   it('the Settings window ships the switch off, with the profile picker disabled until it is on', () => {

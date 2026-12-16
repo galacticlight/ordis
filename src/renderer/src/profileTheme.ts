@@ -7,16 +7,19 @@
  *   two colour constants in the ripple and raymarched-mercury fragment shaders;
  * - overlay chrome: sets the CSS custom properties overlay.css already reads from :root.
  *
- * Strict no-op while the effective profile is 'ordis' and nothing was themed yet (the default, and
- * always while the setting is off). Switching back to 'ordis' restores the captured originals.
+ * It also shows the profile badge (profileBadge.ts) through an optional BadgeHost.
+ *
+ * Strict no-op while profiles are off (null), the default: no material, style or badge call at all.
+ * Switching off after a profile was on restores the captured originals and removes the badge.
  */
 import type * as THREE from 'three'
 import {
   CHARACTER_PROFILE_PALETTES,
-  DEFAULT_CHARACTER_PROFILE,
-  type CharacterProfileId,
+  ORDIS_PALETTE,
+  type ActiveCharacterProfile,
   type ProfilePalette
 } from '../../shared/personality/profiles'
+import type { BadgeHost } from './profileBadge'
 
 /** The public parts of OrdisAvatar this layer reads (readonly fields on the class). */
 export interface ThemableAvatar {
@@ -96,30 +99,33 @@ function collect(avatar: ThemableAvatar): Array<{ role: Role; material: THREE.Ma
 }
 
 export class ProfileTheme {
-  private current: CharacterProfileId = DEFAULT_CHARACTER_PROFILE
+  private current: ActiveCharacterProfile = null
   private readonly originals = new Map<THREE.Material | THREE.Light, Original>()
   private themedCss = false
 
   constructor(
     private readonly avatar: ThemableAvatar,
-    private readonly style: ThemableStyle | null
+    private readonly style: ThemableStyle | null,
+    private readonly badge: BadgeHost | null = null
   ) {}
 
-  get profile(): CharacterProfileId {
+  get profile(): ActiveCharacterProfile {
     return this.current
   }
 
-  /** Returns true when anything changed. 'ordis' before any other profile changes nothing at all. */
-  apply(profile: CharacterProfileId): boolean {
+  /** Returns true when anything changed. null (off) before any profile was on changes nothing at all. */
+  apply(profile: ActiveCharacterProfile): boolean {
     if (profile === this.current) return false
     this.current = profile
-    if (profile === DEFAULT_CHARACTER_PROFILE) {
+    if (profile === null) {
       this.restore()
+      this.badge?.hide()
       return true
     }
     const palette = CHARACTER_PROFILE_PALETTES[profile]
     this.paintAvatar(palette)
     this.paintCss(palette)
+    this.badge?.show(profile)
     return true
   }
 
@@ -188,7 +194,7 @@ export class ProfileTheme {
       if (original.attenuationColor !== undefined) mat.attenuationColor.setHex(original.attenuationColor)
     }
     if (this.style && this.themedCss) {
-      for (const [name] of cssVariablesFor(CHARACTER_PROFILE_PALETTES.ordis)) this.style.removeProperty(name)
+      for (const [name] of cssVariablesFor(ORDIS_PALETTE)) this.style.removeProperty(name)
       this.themedCss = false
     }
   }

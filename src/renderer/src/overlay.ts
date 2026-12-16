@@ -10,8 +10,9 @@ import { CaptionFollow } from './captionFollow'
 import { CephalonGraph } from './cephalonGraph'
 import { RendererPlayback } from './rendererPlayback'
 import { cephalonEffectActive, cephalonGraphParams } from '../../shared/audio/cephalonVoice'
-import { characterVoiceParams, effectiveCharacterProfile } from '../../shared/personality/profiles'
+import { activeCharacterProfileFor, characterVoiceParams } from '../../shared/personality/profiles'
 import { ProfileTheme } from './profileTheme'
+import { DomBadgeHost, type BadgeDocument } from './profileBadge'
 
 function must<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id)
@@ -35,7 +36,7 @@ const btnPtt = must<HTMLButtonElement>('btn-ptt')
 
 const scene = new OrdisAvatar(canvas, { renderPath: OrdisAvatar.resolveRenderPath() })
 // Character profiles (opt-in): themes the avatar and overlay chrome from outside the sealed files. No-op while off.
-const profileTheme = new ProfileTheme(scene, document.documentElement.style)
+const profileTheme = new ProfileTheme(scene, document.documentElement.style, new DomBadgeHost(document as unknown as BadgeDocument))
 let captionsEnabled = true
 let spoken = ''
 let audioCtx: AudioContext | null = null
@@ -169,7 +170,7 @@ function applyHarborCue(settings: PublicSettings): void {
   ptt.setEnabled(settings.voiceInReleased && settings.voiceInEnabled)
   cephalonOn = cephalonEffectActive(settings.cephalonVoiceEnabled, settings.cephalonVoiceIntensity)
   cephalonIntensity = settings.cephalonVoiceIntensity
-  profileTheme.apply(effectiveCharacterProfile(settings.characterProfilesEnabled, settings.characterProfile))
+  profileTheme.apply(activeCharacterProfileFor(settings.characterProfilesEnabled, settings.characterProfile))
   if (audioCtx && cephalonGraph) {
     cephalonGraph.apply(characterVoiceParams(cephalonGraphParams(cephalonIntensity), profileTheme.profile))
   }

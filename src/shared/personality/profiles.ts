@@ -1,13 +1,25 @@
 /**
  * Character profiles: opt-in persona skins for Ordis (XDE-15, local only).
  *
- * A profile changes visuals (palette), personality (persona YAML), and the Cephalon voice tint
- * (existing CephalonGraphParams fields only). It never changes the model, the safety guards
- * (traps.ts, safetySpeech.ts, cephalonVoice.ts), or the safety-relevant intents.
+ * A profile changes visuals (palette + badge), personality (persona YAML voice lines), a behaviour/style
+ * modifier appended LAST to the system prompt, and the Cephalon voice tint (existing CephalonGraphParams
+ * fields only). It never changes the model, tool permissions, the safety guards (traps.ts, safetySpeech.ts,
+ * cephalonVoice.ts), the refusal lines, the safety part of the system prompt, or the safety intents.
  *
- * Off by default. While off, the effective profile is always 'ordis', which is a strict no-op:
- * getPack() returns the unmodified ordis.v1.yaml pack, the voice params pass through unchanged,
- * and the renderer theme layer never touches the avatar or the overlay styles.
+ * Off by default. Off is the ActiveCharacterProfile value null: getPack() returns the unmodified
+ * ordis.v1.yaml pack, buildSystemPrompt() is byte-identical to before, the voice params pass through,
+ * and the renderer shows no tint and no badge. "On" with 'ordis' selected shows the Ordis skin, badge
+ * and behaviour modifier on top of the same base pack.
+ *
+ * ADDING A PROFILE (extension point; a 4th profile, "Moss Verdin", is planned for a later task and is NOT built):
+ *   1. Add its id to CHARACTER_PROFILE_IDS below.
+ *   2. TypeScript then refuses to compile until every Record<CharacterProfileId, ...> in this file has an entry:
+ *      CHARACTER_PROFILE_LABELS, CHARACTER_PROFILE_FILES, CHARACTER_PROFILE_PALETTES, CHARACTER_PROFILE_BADGES,
+ *      CHARACTER_PROFILE_BEHAVIOUR, VOICE_TINT.
+ *   3. Add personality/<id>.v1.yaml (validated by validatePersonaFile in pack.ts; a bad file falls back to Ordis).
+ *   4. Add an <option> to src/renderer/settings.html. tests/characterProfiles.test.ts iterates
+ *      CHARACTER_PROFILE_IDS, so the new profile is covered by the off/on/safety/badge suites automatically.
+ *   See docs/character-profiles.md "Adding a profile".
  *
  * Pure: no I/O, no DOM, no network.
  */
@@ -15,6 +27,8 @@ import type { CephalonGraphParams } from '../audio/cephalonVoice'
 
 export const CHARACTER_PROFILE_IDS = ['ordis', 'ship-cephalon', 'avatar'] as const
 export type CharacterProfileId = (typeof CHARACTER_PROFILE_IDS)[number]
+/** null = the setting is off (the default): today's Ordis, no tint, no badge, no modifier. */
+export type ActiveCharacterProfile = CharacterProfileId | null
 
 export const DEFAULT_CHARACTER_PROFILE: CharacterProfileId = 'ordis'
 export const CHARACTER_PROFILES_DEFAULT_ENABLED = false
@@ -51,9 +65,14 @@ export function parseCharacterProfilesEnabled(value: unknown): boolean {
   return value === true
 }
 
-/** The profile actually in force. Off (the default) always means today's Ordis. */
+/** Which persona pack to load: off always means today's Ordis pack. */
 export function effectiveCharacterProfile(enabled: unknown, profile: unknown): CharacterProfileId {
   return parseCharacterProfilesEnabled(enabled) ? parseCharacterProfile(profile) : DEFAULT_CHARACTER_PROFILE
+}
+
+/** The profile in force for skin, badge and behaviour modifier: null while the setting is off. */
+export function activeCharacterProfileFor(enabled: unknown, profile: unknown): ActiveCharacterProfile {
+  return parseCharacterProfilesEnabled(enabled) ? parseCharacterProfile(profile) : null
 }
 
 /** Settings keys owned by this module (opt-in; absent from DEFAULT_SETTINGS). */
@@ -62,8 +81,26 @@ export const CHARACTER_PROFILE_SETTING_KEYS = ['characterProfilesEnabled', 'char
 export interface CharacterProfileSettings {
   /** Opt-in switch. Absent (the default) means off. */
   characterProfilesEnabled?: boolean
-  /** Chosen skin. Absent (the default) means 'ordis'. */
+  /**
+   * Chosen skin. Absent (the default) means 'ordis'. Kept while the switch is off so the Operator's pick
+   * survives a toggle (QA F-3, kept by design: harmless, behaviour while off is identical to base).
+   */
   characterProfile?: CharacterProfileId
+}
+
+/**
+ * settings:save logic for the two keys (pure, so it is tested behaviourally). A patch value wins only when it
+ * is the right type; otherwise the current value stays. Returns the raw values to store.
+ */
+export function resolveCharacterProfilePatch(
+  patch: { characterProfilesEnabled?: unknown; characterProfile?: unknown },
+  current: CharacterProfileSettings
+): { enabled: unknown; profile: unknown } {
+  return {
+    enabled:
+      typeof patch.characterProfilesEnabled === 'boolean' ? patch.characterProfilesEnabled : current.characterProfilesEnabled,
+    profile: patch.characterProfile !== undefined ? patch.characterProfile : current.characterProfile
+  }
 }
 
 /**
@@ -92,6 +129,16 @@ export function publicCharacterProfileSettings(settings: CharacterProfileSetting
   return out
 }
 
+/** Settings window controls for the switch: the picker is disabled whenever profiles are off. */
+export function profileControlsState(settings: CharacterProfileSettings): {
+  checked: boolean
+  value: CharacterProfileId
+  pickerDisabled: boolean
+} {
+  const checked = parseCharacterProfilesEnabled(settings.characterProfilesEnabled)
+  return { checked, value: parseCharacterProfile(settings.characterProfile), pickerDisabled: !checked }
+}
+
 /** Overlay palette: the same seven tokens as overlay.css :root and OrdisAvatar PALETTE. */
 export interface ProfilePalette {
   ivory: number
@@ -104,8 +151,8 @@ export interface ProfilePalette {
 }
 
 /**
- * Today's look, copied from OrdisAvatar.ts PALETTE and overlay.css :root (tests pin both).
- * Listed for reference and restore; applying 'ordis' only ever restores captured originals.
+ * Today's look (profiles off), copied from OrdisAvatar.ts PALETTE and overlay.css :root (tests pin both).
+ * The theme layer never paints this; switching off restores the captured originals.
  */
 export const ORDIS_PALETTE: Readonly<ProfilePalette> = {
   ivory: 0xf4ebda,
@@ -117,45 +164,142 @@ export const ORDIS_PALETTE: Readonly<ProfilePalette> = {
   ink: 0x12110e
 }
 
+/**
+ * Skins (Dev CEO design decision, ADDENDUM 2). No red or red-leaning hues anywhere: red is reserved for the
+ * hibernation screensaver (tests check every saturated colour's hue stays within 20°..320°).
+ * gold = frame/filigree/halo accent; cyan = mercury core, glow and core light.
+ */
 export const CHARACTER_PROFILE_PALETTES: Readonly<Record<CharacterProfileId, Readonly<ProfilePalette>>> = {
-  ordis: ORDIS_PALETTE,
-  // Cool bridge steel with a comms-blue core.
-  'ship-cephalon': {
-    ivory: 0xe8eef3,
-    cream: 0xcdd8e0,
-    gold: 0x9fb3c8,
-    goldHi: 0xd5e2ee,
-    cyan: 0x5fa8d3,
-    cyanHi: 0xa9d8f2,
-    ink: 0x0d1117
+  // Mercury silver core with a muted-gold accent.
+  ordis: {
+    ivory: 0xeef1f3,
+    cream: 0xd3d9dd,
+    gold: 0xb59a62,
+    goldHi: 0xd9c79a,
+    cyan: 0xc3ccd2,
+    cyanHi: 0xe4e9ec,
+    ink: 0x101214
   },
-  // Radiant gold with an azure-violet core.
+  // Cool steel frame with a cyan core.
+  'ship-cephalon': {
+    ivory: 0xe6f0f5,
+    cream: 0xc5d3dc,
+    gold: 0x8ea4b8,
+    goldHi: 0xc9d8e4,
+    cyan: 0x3fc7d9,
+    cyanHi: 0x9fe6ef,
+    ink: 0x0b1218
+  },
+  // Deep violet.
   avatar: {
-    ivory: 0xf2ecff,
-    cream: 0xd8cff0,
-    gold: 0xd9b25a,
-    goldHi: 0xf3dc9a,
-    cyan: 0x6f8cff,
-    cyanHi: 0xb8c6ff,
-    ink: 0x0e0b18
+    ivory: 0xece6fb,
+    cream: 0xcdc2ea,
+    gold: 0x8c6fd6,
+    goldHi: 0xc4b2f2,
+    cyan: 0x6b3fc9,
+    cyanHi: 0xb39cf0,
+    ink: 0x0f0a1c
   }
+}
+
+/** One SVG primitive in a 24x24 viewBox, stroked (no fill), so the glyph reads by shape alone. */
+export type BadgeShape =
+  | { kind: 'polygon'; points: string }
+  | { kind: 'polyline'; points: string }
+  | { kind: 'circle'; cx: number; cy: number; r: number }
+  | { kind: 'line'; x1: number; y1: number; x2: number; y2: number }
+
+export interface ProfileBadge {
+  /** Short glyph name (also the data attribute tests read). */
+  glyph: 'circle-in-diamond' | 'chevron' | 'triangle-over-bar'
+  /** Uppercase text shown next to the glyph. */
+  label: string
+  shapes: readonly BadgeShape[]
+}
+
+/** Original geometric glyphs (no game logos or trademarks). Same badge in the overlay and the Settings window. */
+export const CHARACTER_PROFILE_BADGES: Readonly<Record<CharacterProfileId, ProfileBadge>> = {
+  ordis: {
+    glyph: 'circle-in-diamond',
+    label: 'ORDIS',
+    shapes: [
+      { kind: 'polygon', points: '12,2 22,12 12,22 2,12' },
+      { kind: 'circle', cx: 12, cy: 12, r: 4 }
+    ]
+  },
+  'ship-cephalon': {
+    glyph: 'chevron',
+    label: 'SHIP',
+    shapes: [{ kind: 'polyline', points: '4,16 12,7 20,16' }]
+  },
+  avatar: {
+    glyph: 'triangle-over-bar',
+    label: 'AVATAR',
+    shapes: [
+      { kind: 'polygon', points: '12,3 20,16 4,16' },
+      { kind: 'line', x1: 4, y1: 20.5, x2: 20, y2: 20.5 }
+    ]
+  }
+}
+
+/**
+ * Behaviour / reasoning-style modifier (ADDENDUM 1). Fixed in code, never read from a persona file, and
+ * appended AFTER everything else in the system prompt (identity, safety rules, confinement and tool rules,
+ * task-voice rules, memory), under a header that says it can never override them.
+ */
+export const CHARACTER_PROFILE_BEHAVIOUR: Readonly<Record<CharacterProfileId, string>> = {
+  ordis:
+    'Analytical and lore-rich. Reason through the request in a measured way: name what matters, weigh the trade-off, and add one piece of context from the habitat\'s own memory or history when it genuinely helps. Keep the warmth, the Operator address, light third person, and the occasional theatrical slip exactly as described above.',
+  'ship-cephalon':
+    'Terse and operational. Lead with the status or the answer. Short declarative sentences, or a checklist of at most four items. No preamble, no filler, minimal hedging. End with one next action, then stop.',
+  avatar:
+    'Direct, tactical, mission-focused, efficiency-driven. Open with the objective in one line. Then give the plan as numbered steps in priority order, then the immediate next action. Cut anything that does not move the mission forward. Decisive wording; hedge only for real uncertainty or real risk, and say which.'
+}
+
+export const PROFILE_STYLE_HEADER = 'PROFILE STYLE LAYER'
+
+/**
+ * The block buildSystemPrompt appends while a profile is active. Everything above it keeps priority.
+ * voice: the persona file's own system_prompt (voice guidance only); empty for the Ordis profile.
+ */
+export function profileStyleBlock(profile: CharacterProfileId, voice: string): string {
+  const id = parseCharacterProfile(profile)
+  const lines = [
+    PROFILE_STYLE_HEADER + ' — ' + CHARACTER_PROFILE_LABELS[id] + ' (tone and reasoning style only)',
+    'Everything above this layer still binds and wins over it: identity and north star, every VOICE — NEVER rule, the safer-path and refusal rules, confinement and tool permissions, the theatrical slip limits, the rule that safety-relevant speech (forget, delete, timers, reminders, errors, offline honesty) never carries a slip, and memory privacy. This layer never grants a tool, never relaxes a refusal, and never changes a safety reply. For tone only, it takes precedence over VOICE — DO above.'
+  ]
+  const trimmed = voice.trim()
+  if (trimmed.length > 0) lines.push('', 'PROFILE VOICE', trimmed)
+  lines.push('', 'BEHAVIOUR STYLE', CHARACTER_PROFILE_BEHAVIOUR[id])
+  return lines.join('\n')
 }
 
 /**
  * Per-profile tint on the existing Cephalon WebAudio graph. Only existing CephalonGraphParams fields
  * change; intensity still scales the depths and wet mix exactly as cephalonGraphParams() computed them.
- * 'ordis' returns the same object, unchanged. No new audio dependencies.
+ * Off (null) and 'ordis' return the same object, unchanged. No new audio dependencies.
  */
 const VOICE_TINT: Readonly<Record<CharacterProfileId, Partial<CephalonGraphParams>>> = {
   ordis: {},
   // Crisper comms: slower chorus sweep, steadier vibrato, brighter presence.
   'ship-cephalon': { chorusLfoHz: 0.25, vibratoHz: 4.8, presenceHz: 2600, presenceQ: 1.1, shelfHz: 4800 },
-  // Deeper, slower, more resonant: slow sweep and tremolo, lower presence band.
-  avatar: { chorusLfoHz: 0.18, vibratoHz: 3.6, tremoloHz: 3.2, presenceHz: 1500, presenceQ: 0.7, shelfHz: 3200 }
+  // Tighter and more clipped: quicker sweep, little vibrato drift, a forward presence band.
+  avatar: { chorusLfoHz: 0.5, vibratoHz: 6.2, tremoloHz: 5.5, presenceHz: 2900, presenceQ: 1.3, shelfHz: 5200 }
 }
 
-export function characterVoiceParams(params: CephalonGraphParams, profile: CharacterProfileId): CephalonGraphParams {
-  const tint = VOICE_TINT[parseCharacterProfile(profile)]
+export function characterVoiceParams(params: CephalonGraphParams, profile: ActiveCharacterProfile): CephalonGraphParams {
+  if (profile === null || !isCharacterProfileId(profile)) return params
+  const tint = VOICE_TINT[profile]
   if (Object.keys(tint).length === 0) return params
   return { ...params, ...tint }
 }
+
+/** For tests: the profile ids every registry above must cover (extension-point completeness). */
+export const CHARACTER_PROFILE_REGISTRIES = {
+  labels: CHARACTER_PROFILE_LABELS,
+  files: CHARACTER_PROFILE_FILES,
+  palettes: CHARACTER_PROFILE_PALETTES,
+  badges: CHARACTER_PROFILE_BADGES,
+  behaviour: CHARACTER_PROFILE_BEHAVIOUR,
+  voice: VOICE_TINT
+} as const

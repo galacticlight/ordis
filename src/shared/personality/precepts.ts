@@ -1,5 +1,6 @@
 import { NORTH_STAR } from '../types'
-import { getPack } from './pack'
+import { activeCharacterProfile, getPack } from './pack'
+import { profileStyleBlock } from './profiles'
 
 export { NORTH_STAR }
 
@@ -22,7 +23,14 @@ export function buildSystemPrompt(memoryBlock: string): string {
       : ''
   const trimmed = memoryBlock.trim()
   const memory = trimmed.length > 0 ? `\n\n${MEMORY_PRECEPT}\n${trimmed}` : ''
-  return `${pack.system_prompt}${few}${ackBlock}${memory}`
+  const base = `${pack.system_prompt}${few}${ackBlock}${memory}`
+  // Character profiles: off (null) returns the line above unchanged. On, the style layer goes LAST, after the
+  // safety, confinement, tool and task-voice rules and the memory block, and says it cannot override them.
+  const profile = activeCharacterProfile()
+  if (profile === null) return base
+  // A persona file that failed validation fell back to the base pack (no profile_voice): use the Ordis style too.
+  const style = pack.profile_voice === undefined ? 'ordis' : profile
+  return `${base}\n\n${profileStyleBlock(style, pack.profile_voice ?? '')}`
 }
 
 export const REQUIRED_PRECEPT_FRAGMENTS: readonly string[] = [
