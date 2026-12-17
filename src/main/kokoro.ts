@@ -157,6 +157,7 @@ let appVersion = ''
 let archOverride: string | null = null
 let loading: Promise<KokoroHandle | null> | null = null
 let instance: KokoroHandle | null = null
+let loadedDtype: KokoroDtype | null = null
 let gateLogged = false
 let testLoader: KokoroLoader | null = null
 
@@ -224,6 +225,11 @@ export function kokoroSelfTestCachePath(dir: string = cacheDir ?? ''): string {
 
 export function kokoroReady(): boolean {
   return instance !== null
+}
+
+/** Dtype of the currently loaded Kokoro instance, or null when not loaded. */
+export function kokoroLoadedDtype(): KokoroDtype | null {
+  return instance ? loadedDtype : null
 }
 
 function resourceRoots(): string[] {
@@ -371,10 +377,14 @@ async function loadPreferred(): Promise<KokoroHandle | null> {
   }
   const handle = await instantiate(dtype)
   if (!handle) return null
-  if (trusted) return handle
+  if (trusted) {
+    loadedDtype = dtype
+    return handle
+  }
 
   if (await runSelfTest(handle)) {
     record(dtype, true)
+    loadedDtype = dtype
     return handle
   }
   if (dtype === 'fp32') {
@@ -407,6 +417,7 @@ async function loadPreferred(): Promise<KokoroHandle | null> {
     return null
   }
   record('fp32', true)
+  loadedDtype = 'fp32'
   return fp32Handle
 }
 
@@ -475,6 +486,7 @@ export function setKokoroEngineLoaderForTests(loader: KokoroLoader | null): void
 /** Test hook: drop the loaded handle so the next call re-runs startup. */
 export function resetKokoroRuntimeForTests(): void {
   instance = null
+  loadedDtype = null
   loading = null
   gateLogged = false
 }

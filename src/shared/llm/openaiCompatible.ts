@@ -1,5 +1,6 @@
 import { ToolCallAccumulator, type OpenAiToolSpec, type ParsedToolCall, type WireMessage } from './toolCalls'
 import { NO_REDIRECT } from './fetchGuard'
+import { parseSseTokenEntropies, type TokenEntropy } from './tokenEntropy'
 
 export type { OpenAiToolSpec, ParsedToolCall, WireMessage } from './toolCalls'
 
@@ -24,6 +25,10 @@ export interface StreamChatOptions {
   toolChoice?: 'auto' | 'none' | 'required'
   /** Backend-specific fields (e.g. local thinking switches). Never overrides model/stream/messages. */
   extraBody?: Record<string, unknown>
+  /** Viz only (vizEnabled + llama.cpp). Absent = request body identical to before. Never sent with tools. */
+  topLogprobs?: number
+  /** Viz only: per-token entropy parsed from the same SSE lines. Never affects the yielded text. */
+  onTokenEntropy?: (entropies: TokenEntropy[]) => void
   fetchImpl?: typeof fetch
   signal?: AbortSignal
 }
@@ -75,6 +80,11 @@ export function chatCompletionsBody(options: StreamChatOptions): Record<string, 
     // `auto` is the default when tools are present; Ollama's /v1/chat/completions lists `tool_choice` as
     // unsupported (docs/api/openai-compatibility.mdx), so only send it when it differs from the default.
     if (options.toolChoice && options.toolChoice !== 'auto') body.tool_choice = options.toolChoice
+  }
+  // Viz opt-in. llama.cpp rejects logprobs with tools + stream (server-common.cpp:1757), so never combine them.
+  if (options.topLogprobs !== undefined && !(options.tools && options.tools.length > 0)) {
+    body.logprobs = true
+    body.top_logprobs = options.topLogprobs
   }
   return body
 }
@@ -133,6 +143,16 @@ export async function* streamChatCompletion(
     const failure = parseSseError(line)
     if (failure !== null) {
       throw new LlmError(`Vocalizer stream failed: ${failure.slice(0, 240)}`)
+    }
+    if (options.topLogprobs !== undefined && options.onTokenEntropy) {
+      const entropies = parseSseTokenEntropies(line)
+      if (entropies.length > 0) {
+        try {
+          options.onTokenEntropy(entropies)
+        } catch {
+          // Viz must never break a reply.
+        }
+      }
     }
     return parseSseLine(line)
   }

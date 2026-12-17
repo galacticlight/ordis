@@ -41,7 +41,7 @@ import { createWhisperStt, findWhisperCli, findWhisperModel } from '../../src/ma
 import { parseVoiceInWhisperModel } from '../../src/shared/voice/whisperModels'
 import { synthesizeRadio } from '../../src/main/tts'
 import { splitSentences } from '../../src/shared/voice/sentences'
-import { kokoroReady, synthesizeKokoro, warmupKokoro } from '../../src/main/kokoro'
+import { kokoroLoadedDtype, kokoroReady, preferredKokoroDtype, synthesizeKokoro, warmupKokoro } from '../../src/main/kokoro'
 
 function arg(name: string, fallback?: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`)
@@ -151,7 +151,7 @@ async function main(): Promise<void> {
   warmupKokoro()
   await synthesizeKokoro('Warming the vocalizer.') // awaits the model load, like a warmed app
   await synthesizeRadio('Warming the vocalizer.')
-  const ttsEngine = kokoroReady() ? 'kokoro-q8' : 'espeak-ng'
+  const ttsEngine = kokoroReady() ? `kokoro-${kokoroLoadedDtype() ?? preferredKokoroDtype()}` : 'espeak-ng'
   const first = manifest.utterances[0]!
   await stt(int16ToFloat32(parsePcm16Wav(readFileSync(join(fixtures, first.file))).pcm).subarray(0, VOICE_SAMPLE_RATE))
 
