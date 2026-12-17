@@ -1,6 +1,6 @@
 /**
  * Moss Verdin persona replacement form (XDE-18): the procedural mother tree from the standalone prototype
- * /workspace/ordis-mossverdin-persona (src/scene.mjs, current LDVE-7 source), ported to a class the overlay
+ * Moss Verdin persona prototype (src/scene.mjs, current LDVE-7 source, not in this repo), ported to a class the overlay
  * can drive on a sibling transparent canvas. Act blossoms are ivory-white (#e8e6e0) and deep blood-red
  * (#a81523), drawn with premultiplied normal alpha blending and depthTest false (LDVE-7).
  *
@@ -185,6 +185,11 @@ export class MossVerdinForm implements PersonaForm {
     if (!this.glOK) return
     this.applyTier(false)
     if (!this.running) this.drawStill()
+  }
+
+  /** XDE-19: false when WebGL2 was unavailable at construction or the form is disposed (persona host falls back to the cube). */
+  isRendering(): boolean {
+    return this.glOK && !this.disposed
   }
 
   pause(): void {

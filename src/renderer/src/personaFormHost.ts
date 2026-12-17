@@ -5,8 +5,10 @@
  * - Only the opt-in profiles 'avatar' and 'moss-verdin' activate a form. While profiles are off (null) or the
  *   profile is 'ordis' / 'ship-cephalon', nothing is created and #avatar is untouched: the cube constructed by
  *   overlay.ts stays exactly as today.
- * - Activating a form: create a sibling <canvas> (createElement, inline styles only, CSP-safe), hide #avatar with
- *   an inline style, dispose the cube (OrdisAvatar has no public pause; dispose(), OrdisAvatar.ts:541-546).
+ * - Activating a form: create a fresh sibling <canvas> (createElement, inline styles only, CSP-safe) and build the
+ *   form on it while it is still hidden. Only after the form constructed with a live WebGL2 context: hide #avatar
+ *   with an inline style and dispose the cube (OrdisAvatar has no public pause; dispose(), OrdisAvatar.ts:541-546),
+ *   or dispose the previous form and drop its canvas. A failed build falls back to the cube (XDE-18 L3).
  * - Deactivating: dispose the form, remove the sibling canvas, unhide #avatar, construct a new cube on #avatar
  *   through the injected factory and hand it to the theme layer (ProfileTheme.setAvatar).
  * - Exposes a stable facade so overlay.ts call sites (setStatus / setVoiceAmp / pushVoice / resize) always reach
@@ -72,6 +74,8 @@ export interface PersonaHostDeps<C extends CubeLike = CubeLike> {
   initialCube: C
   /** Called with every newly constructed cube so the theme layer can re-point at it. */
   onCubeChanged?: (cube: C) => void
+  /** Called when a form could not be built (the host has already fallen back to the cube). */
+  onFormError?: (kind: PersonaFormKind, error: unknown) => void
 }
 
 export interface PersonaFacade {
@@ -83,13 +87,18 @@ export interface PersonaFacade {
 
 export interface PersonaFormHost<C extends CubeLike = CubeLike> {
   readonly facade: PersonaFacade
-  /** Apply the active profile (null = profiles off). Idempotent. */
-  setProfile(profile: ActiveCharacterProfile): void
+  /**
+   * Apply the active profile (null = profiles off). Idempotent. Returns false when a replacement form could not be
+   * built (constructor threw or no WebGL2) and the cube is showing instead; never throws for a form failure.
+   */
+  setProfile(profile: ActiveCharacterProfile): boolean
   /** Stream chunk notifications; only affects an active replacement form. */
   noteChunk(type: PersonaChunkType): void
   activeKind(): PersonaFormKind | null
   activeForm(): PersonaForm | null
   currentCube(): C | null
+  /** Why the last form activation fell back to the cube (null after a successful activation). */
+  lastFormError(): string | null
   formState(): FormState | null
   dispose(): void
 }
@@ -132,6 +141,7 @@ export function createPersonaFormHost<C extends CubeLike>(deps: PersonaHostDeps<
   let lastW = 0
   let lastH = 0
   let hiddenBefore = ''
+  let lastError: string | null = null
 
   const boxOf = (): { left: number; top: number; width: number; height: number } => ({
     left: avatar.offsetLeft,
@@ -168,34 +178,61 @@ export function createPersonaFormHost<C extends CubeLike>(deps: PersonaHostDeps<
     }
   }
 
-  const activate = (next: PersonaFormKind): void => {
-    if (kind === next && form) return
+  /**
+   * XDE-18 L3 / XDE-19: build the next form on a fresh, still-hidden sibling canvas FIRST. Only once it constructed
+   * and reports a live WebGL2 context is the previous renderer (cube or form) disposed and the new canvas shown. If
+   * construction throws, or the form has no WebGL2 context, the half-built form and canvas are discarded and the
+   * overlay falls back to the cube, so a persona switch can never leave the overlay blank.
+   */
+  const activate = (next: PersonaFormKind): boolean => {
+    if (kind === next && form) return true
+    const parent = avatar.parentElement
+    if (!parent) return false
+    const b = boxOf()
+    const canvas = deps.createCanvas()
+    canvas.setAttribute('aria-hidden', 'true')
+    canvas.setAttribute('data-persona-form', next)
+    canvas.style.cssText = siblingCanvasStyle(b)
+    canvas.style.visibility = 'hidden'
+    parent.insertBefore(canvas, avatar.nextSibling)
+    let created: PersonaForm | null = null
+    try {
+      created = deps.createForm(next, canvas, Math.max(1, b.width), Math.max(1, b.height))
+      if (typeof created.isRendering === 'function' && !created.isRendering()) throw new Error('WebGL2 unavailable')
+    } catch (error) {
+      try {
+        created?.dispose()
+      } catch {
+        // a half-built form may fail to dispose; the canvas is dropped below either way
+      }
+      canvas.remove()
+      lastError = next + ': ' + (error instanceof Error ? error.message : String(error))
+      deps.onFormError?.(next, error)
+      restoreCube()
+      return false
+    }
+    // The new form is live: retire the previous renderer, then reveal the new canvas.
     if (form) {
-      // avatar <-> moss-verdin: dispose the first form, reuse the sibling canvas.
       form.dispose()
       form = null
     }
-    if (!sibling) {
-      const parent = avatar.parentElement
-      if (!parent) return
-      sibling = deps.createCanvas()
-      sibling.setAttribute('aria-hidden', 'true')
-      sibling.setAttribute('data-persona-form', next)
-      sibling.style.cssText = siblingCanvasStyle(boxOf())
-      parent.insertBefore(sibling, avatar.nextSibling)
+    if (sibling) {
+      sibling.remove()
+    } else {
       hiddenBefore = avatar.style.visibility
       avatar.style.visibility = 'hidden'
       if (cube) {
         cube.dispose()
         cube = null
       }
-    } else {
-      sibling.setAttribute('data-persona-form', next)
     }
+    canvas.style.visibility = ''
+    sibling = canvas
+    form = created
     kind = next
-    const b = boxOf()
-    form = deps.createForm(next, sibling, Math.max(1, b.width), Math.max(1, b.height))
+    lastError = null
     applyFormState()
+    return true
   }
 
   const facade: PersonaFacade = {
@@ -231,8 +268,9 @@ export function createPersonaFormHost<C extends CubeLike>(deps: PersonaHostDeps<
     facade,
     setProfile(profile) {
       const next = personaKindFor(profile)
-      if (next) activate(next)
-      else if (kind || !cube) restoreCube()
+      if (next) return activate(next)
+      if (kind || !cube) restoreCube()
+      return true
     },
     noteChunk(type) {
       if (!form) return
@@ -251,6 +289,7 @@ export function createPersonaFormHost<C extends CubeLike>(deps: PersonaHostDeps<
     activeKind: () => kind,
     activeForm: () => form,
     currentCube: () => cube,
+    lastFormError: () => lastError,
     formState: () => (form ? form.getState() : null),
     dispose() {
       removeForm()

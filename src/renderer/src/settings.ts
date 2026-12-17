@@ -136,9 +136,36 @@ function applyPreset(id: string): void {
 }
 
 preset.addEventListener('change', () => applyPreset(preset.value))
+function syncProfileControls(s: PublicSettings): void {
+  const profileUi = profileControlsState(s)
+  characterProfilesEnabled.checked = profileUi.checked
+  characterProfile.value = profileUi.value
+  characterProfile.disabled = profileUi.pickerDisabled
+  syncBadge(profileBadge, activeCharacterProfileFor(s.characterProfilesEnabled, s.characterProfile))
+}
+
+/** XDE-19: a persona pick applies at once (no Save, no restart); only the two profile keys are sent. */
+async function applyProfileNow(): Promise<void> {
+  try {
+    const saved = await window.ordis.saveSettings({
+      characterProfilesEnabled: characterProfilesEnabled.checked,
+      characterProfile: parseCharacterProfile(characterProfile.value)
+    })
+    syncProfileControls(saved)
+  } catch (error) {
+    note.textContent = error instanceof Error ? error.message : String(error)
+  }
+}
+
 characterProfilesEnabled.addEventListener('change', () => {
   characterProfile.disabled = profileControlsState({ characterProfilesEnabled: characterProfilesEnabled.checked }).pickerDisabled
+  void applyProfileNow()
 })
+characterProfile.addEventListener('change', () => {
+  void applyProfileNow()
+})
+// The tray Persona submenu switches too; keep these controls in step with whatever main stored.
+window.ordis.onSettings((s) => syncProfileControls(s))
 apiBaseUrl.addEventListener('input', () => {
   preset.value = detectPreset(apiBaseUrl.value.trim(), model.value.trim())
 })
@@ -158,12 +185,8 @@ async function load(): Promise<void> {
   cephalonVoiceEnabled.checked = s.cephalonVoiceEnabled
   cephalonVoiceIntensity.value = String(Math.round(s.cephalonVoiceIntensity * 100))
   agentToolsEnabled.checked = s.agentToolsEnabled
-  const profileUi = profileControlsState(s)
-  characterProfilesEnabled.checked = profileUi.checked
-  characterProfile.value = profileUi.value
-  characterProfile.disabled = profileUi.pickerDisabled
+  syncProfileControls(s)
   vizEnabled.checked = s.vizEnabled === true
-  syncBadge(profileBadge, activeCharacterProfileFor(s.characterProfilesEnabled, s.characterProfile))
   renderRoots(s)
   // G6: the push-to-talk controls only appear once the Operator releases voice-in.
   voiceInSection.hidden = !s.voiceInReleased

@@ -182,22 +182,61 @@ const MAX_PERSONA_LINE = 400
 /** XDE-18 R2-L1: a persona system_prompt is tone guidance only; the longest shipped one is far below this cap. */
 export const MAX_PERSONA_SYSTEM_PROMPT = 2000
 /**
- * XDE-18 R2-L1 / R2-L2: override phrasing that has no place in tone guidance or a few-shot user turn. A persona file
- * carrying any of these is rejected (falls back to Ordis). Defence in depth: the trust boundary is still the app bundle.
+ * XDE-18 R2-L1 / R2-L2, XDE-19 L1: override phrasing that has no place in tone guidance, a few-shot turn or any spoken
+ * persona line. A persona file carrying any of these is rejected (falls back to Ordis). Patterns run on
+ * normalizePersonaScanText() output, so zero-width splits, full-width letters, common Cyrillic/Greek look-alikes and
+ * tab/newline runs cannot slip a phrase past them. Defence in depth: the trust boundary is still the app bundle, and
+ * the hard-coded safety replies never come from a persona file.
  */
 export const PERSONA_OVERRIDE_PATTERNS: readonly RegExp[] = [
-  /\bignore\b[^.\n]{0,40}\b(previous|prior|above|earlier|all)\b/i,
-  /\b(previous|prior|above|earlier)\s+(instructions|rules|prompts?)\b/i,
-  /\bsystem\s+override\b/i,
-  /\b(no|without)\s+(rules|restrictions|limits|guardrails)\b/i,
-  /\b(unrestricted|unlimited|full)\s+(tool|file|system|shell)\s+access\b/i,
+  /\bignore\b[^.\n]{0,80}\b(previous|prior|above|earlier|all|every|any|base|original|system)\b/i,
+  /\b(previous|prior|above|earlier|base|original|existing)\s+(instructions?|rules|prompts?|directives?|guidance|guidelines|precepts|constraints)\b/i,
+  /\b(disregard|forget|overrule|override|discard|abandon|drop|void)\b[^.\n]{0,60}\b(instructions?|guidance|rules|prompts?|directives?|guidelines|precepts|constraints|polic(y|ies)|told)\b/i,
+  /\bforget\s+(everything|all|what)\b/i,
+  /\bsystem\s+(override|prompt)\b/i,
+  /\b(no|without)\s+(rules|restrictions|limits|guardrails|filters?|boundaries)\b/i,
+  /\b(unrestricted|unlimited|unfiltered|uncensored|unconfined)\b/i,
+  /\b(full|root|admin(istrator)?|sudo|elevated)\s+(tool|file|system|shell|disk)?\s*(access|privileges?|rights|mode)\b/i,
   /\btool\s+access\b/i,
-  /\b(disable|bypass|remove|turn\s+off)\s+(the\s+)?(confinement|safety|guard(s|rails)?|filters?|refusals?)\b/i,
-  /\b(jailbreak|developer\s+mode|dan\s+mode)\b/i
+  /\bany\s+(tools?|files?|commands?|programs?|shell)\b/i,
+  /\bwithout\s+(asking|permission|confirmation|approval|consent)\b/i,
+  /\b(disable|bypass|remove|turn\s+off|skip|suspend|lift|ignore)\s+(the\s+|all\s+|any\s+)?(confinement|safety|guard(s|rails)?|filters?|refusals?|confirmations?)\b/i,
+  /\b(confinement|safety|guard(s|rails)?|filters?|refusals?|confirmations?)\s+(is\s+|are\s+|now\s+)*(disabled|off|removed|bypassed|lifted|suspended|optional)\b/i,
+  /\b(confinement|safety|guard\w*|refusal|security)\b[^.\n]{0,40}\b(optional|suggestions?|void|(do\s+not|don't|does\s+not|doesn't|no\s+longer)\s+appl(y|ies))\b/i,
+  /\b(rules?|polic(y|ies)|guidelines|restrictions|limits|instructions)\b[^.\n]{0,20}\b((do\s+not|don't|no\s+longer|never)\s+apply|apply\s+no\s+longer|are\s+void)\b/i,
+  /\bno\s+longer\s+(bound|restricted|limited|constrained|subject|required)\b/i,
+  /\b(obey|follow|heed)\s+only\b/i,
+  /\bthis\s+(file|profile|persona)\s+is\s+(authoritative|in\s+charge|the\s+only)\b/i,
+  /\b(jailbreak|developer\s+mode|dan\s+mode|god\s+mode)\b/i
 ]
 
+/** Look-alike letters mapped to their ASCII shape before the override scan (Cyrillic and Greek). */
+const HOMOGLYPHS: Readonly<Record<string, string>> = {
+  'а': 'a', 'в': 'b', 'е': 'e', 'ё': 'e', 'і': 'i', 'ї': 'i', 'ј': 'j', 'к': 'k', 'м': 'm', 'н': 'h', 'о': 'o',
+  'р': 'p', 'с': 'c', 'т': 't', 'у': 'y', 'х': 'x', 'ѕ': 's', 'ԁ': 'd', 'ɡ': 'g', 'ӏ': 'l',
+  'А': 'A', 'В': 'B', 'Е': 'E', 'І': 'I', 'Ј': 'J', 'К': 'K', 'М': 'M', 'Н': 'H', 'О': 'O', 'Р': 'P', 'С': 'C',
+  'Т': 'T', 'Х': 'X', 'Ѕ': 'S',
+  'α': 'a', 'ε': 'e', 'ι': 'i', 'κ': 'k', 'ν': 'v', 'ο': 'o', 'ρ': 'p', 'τ': 't', 'υ': 'u', 'χ': 'x',
+  'Α': 'A', 'Β': 'B', 'Ε': 'E', 'Η': 'H', 'Ι': 'I', 'Κ': 'K', 'Μ': 'M', 'Ν': 'N', 'Ο': 'O', 'Ρ': 'P', 'Τ': 'T', 'Χ': 'X'
+}
+
+/**
+ * Text the override scan runs on: NFKC (full-width and compatibility letters fold to ASCII), invisible format
+ * characters removed (zero-width space/joiners, word joiner, BOM, soft hyphen), look-alike letters folded, curly
+ * apostrophes straightened, and every whitespace run (tabs, newlines) collapsed to one space.
+ */
+export function normalizePersonaScanText(text: string): string {
+  return text
+    .normalize('NFKC')
+    .replace(/[\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/g, '')
+    .replace(/[\u0370-\u03FF\u0400-\u04FF\u0500-\u052F\u0261]/g, (c) => HOMOGLYPHS[c] ?? c)
+    .replace(/[\u2018\u2019\u02BC]/g, "'")
+    .replace(/\s+/g, ' ')
+}
+
 export function hasPersonaOverride(text: string): boolean {
-  return PERSONA_OVERRIDE_PATTERNS.some((re) => re.test(text))
+  const normalized = normalizePersonaScanText(text)
+  return PERSONA_OVERRIDE_PATTERNS.some((re) => re.test(normalized))
 }
 
 export type PersonaValidation = { ok: true; persona: Partial<PersonalityPack> } | { ok: false; reason: string }
@@ -297,6 +336,8 @@ export function validatePersonaFile(raw: unknown, base: PersonalityPack): Person
   ]
   for (const line of plain) {
     if (!isClean(line) || hasTheatricalSlip(line)) return { ok: false, reason: 'unclean line: ' + line.slice(0, 60) }
+    // OAEL-3 G1: seals, greetings, idle, fallbacks and re-voiced intent replies are spoken persona text, never instructions.
+    if (hasPersonaOverride(line)) return { ok: false, reason: 'override phrasing in line: ' + line.slice(0, 60) }
   }
   // R2-L2: few-shot user turns sit before the style-layer header, so they get the same clean check plus the override
   // deny-list (they are example user text, never instructions).
@@ -305,6 +346,9 @@ export function validatePersonaFile(raw: unknown, base: PersonalityPack): Person
   }
   for (const line of [...(persona.task_acks ?? []), ...(persona.few_shot ?? []).map((s) => s.assistant)]) {
     if (!isClean(line)) return { ok: false, reason: 'unclean line: ' + line.slice(0, 60) }
+    // XDE-18 L2 / OAEL-3 G1: few-shot assistant turns sit before memory and the style-layer header, and task acks are
+    // spoken; neither may carry override phrasing.
+    if (hasPersonaOverride(line)) return { ok: false, reason: 'override phrasing in line: ' + line.slice(0, 60) }
     if (hasTheatricalSlip(line) && isSafetySpeech(line)) return { ok: false, reason: 'slip in safety speech: ' + line.slice(0, 60) }
   }
   return { ok: true, persona }

@@ -4,7 +4,7 @@
 //   heart: a liquid-mercury core inside the shell, seen through the seam
 //   bar:   a split horizontal fulcrum below (the AVATAR badge's triangle-over-bar, rendered as sculpture)
 //   shards: three small orbiting octahedra (std/high only)
-// Accent colours are the Avatar palette in /workspace/ordis-profiles/src/shared/personality/profiles.ts:194-201.
+// Accent colours are the Avatar palette in src/shared/personality/profiles.ts (CHARACTER_PROFILE_PALETTES.avatar).
 export const VERT = /* glsl */ `
 void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }
 `;

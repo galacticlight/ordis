@@ -1,6 +1,6 @@
 // Persona replacement forms (Avatar, Moss Verdin): tier tables + adaptive frame-time governor.
 // Ported to TypeScript from the standalone prototypes (logic unchanged):
-//   /workspace/ordis-avatar-persona/src/governor.mjs and /workspace/ordis-mossverdin-persona/src/governor.mjs
+//   the Avatar and Moss Verdin persona prototypes' src/governor.mjs (not in this repo)
 // The governor logic is identical in both prototypes; only the tier tables differ, so one governor is shared.
 // Pure module (no DOM, no GL): unit-tested in tests/personaForms.test.ts.
 

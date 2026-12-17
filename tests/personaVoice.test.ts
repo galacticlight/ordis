@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   AVATAR_MAKEUP_GAIN,
@@ -24,7 +25,7 @@ import { KOKORO_VOICES } from '../src/main/kokoro'
 describe('persona voice profile table', () => {
   it('Avatar is B6_original exactly', () => {
     const a = PERSONA_VOICE_PROFILES.avatar
-    const preset = JSON.parse(readFileSync('/workspace/ordis-voice-avatar-r2/scripts/presets.json', 'utf8')).B6
+    const preset = JSON.parse(readFileSync(join(__dirname, 'fixtures/avatarB6Preset.json'), 'utf8')).B6
     expect(a.voice).toEqual({
       kind: 'blend',
       parts: [

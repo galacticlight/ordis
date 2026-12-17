@@ -2,11 +2,11 @@
  * Per-persona speech voice profiles (XDE-18 voice lane). Pure data + helpers, no I/O.
  *
  * Sources:
- * - Contract shape: /workspace/ordis-voice-avatar/REPORT.md "Recommendations (spec)" item 6.
- * - Avatar B6_original: /workspace/ordis-voice-avatar-r2/scripts/presets.json key "B6",
- *   REPORT.md recipe table row B6; /workspace/ordis-voice-avatar-r3/REPORT.md line 13-14
+ * - Contract shape: Avatar voice study report "Recommendations (spec)" item 6 (internal, not in this repo).
+ * - Avatar B6_original: voice study round 2 preset "B6" (copied to tests/fixtures/avatarB6Preset.json),
+ *   round 2 recipe table row B6; round 3 report lines 13-14 (internal)
  *   (B6_original == Round 2 B6 bit-exact).
- * - Moss Verdin M3: /workspace/ordis-voice-mossverdin/REPORT.md lines 31, 44, 57.
+ * - Moss Verdin M3: Moss Verdin voice study report lines 31, 44, 57 (internal, not in this repo).
  *
  * Default identity: while character profiles are off (active === null) or the profile is 'ordis' /
  * 'ship-cephalon', personaVoiceFor() returns null and every caller keeps today's code path.

@@ -630,7 +630,7 @@ describe('D/F-4: settings save and Settings-window picker logic', () => {
   it('main and the Settings window use those two functions', () => {
     const main = src('src/main/index.ts')
     expect(main).toMatch(/const profilePatch = resolveCharacterProfilePatch\(patch, next\)\n\s*applyCharacterProfileSettings\(next, profilePatch\.enabled, profilePatch\.profile\)/)
-    expect((main.match(/setActiveCharacterProfile\(activeCharacterProfileFor\(settings\.characterProfilesEnabled, settings\.characterProfile\)\)/g) ?? []).length).toBe(2)
+    expect((main.match(/setActiveCharacterProfile\(activeCharacterProfileFor\(settings\.characterProfilesEnabled, settings\.characterProfile\)\)/g) ?? []).length).toBe(3) // startup, settings:save, tray Persona pick (XDE-19)
     const ui = src('src/renderer/src/settings.ts')
     expect(ui).toContain('characterProfile.disabled = profileUi.pickerDisabled')
     expect(ui).toContain('profileControlsState({ characterProfilesEnabled: characterProfilesEnabled.checked }).pickerDisabled')

@@ -1,5 +1,5 @@
 // Ordis Moss Verdin persona: deterministic procedural mother-tree. Ported to TypeScript from
-// /workspace/ordis-mossverdin-persona/src/tree.mjs (current LDVE-7 source, logic unchanged).
+// the Moss Verdin persona prototype's src/tree.mjs (current LDVE-7 source, not in this repo; logic unchanged).
 // deterministic procedural mother-tree (pure JS + three math, no GL calls).
 // Trunk, boughs and roots are custom tapered tubes swept along centripetal Catmull-Rom curves (parallel-transport
 // frames), merged into one BufferGeometry. Foliage is grown as flattened cloud pads (niwaki / bonsai pruning)

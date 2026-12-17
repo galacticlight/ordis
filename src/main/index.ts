@@ -8,6 +8,7 @@ import { DEFAULT_MEMORY, DEFAULT_SETTINGS, OVERLAY_REASONING_EFFORT, type Operat
 import { BLANK_REPLY_LINE, canonicalReply, composeMessages, greeting, isBlankReply, LiveCaptionGuard, newMessage, offlineReply, streamText } from '../shared/personality/engine'
 import { loadPersonalityPack, setActiveCharacterProfile } from '../shared/personality/pack'
 import { activeCharacterProfileFor, applyCharacterProfileSettings, resolveCharacterProfilePatch } from '../shared/personality/profiles'
+import { TRAY_PERSONA_MENU_LABEL, applyTrayPersonaChoice, trayPersonaItems, trayPersonaSelection, type TrayPersonaChoice } from './trayPersona'
 import { guardOutgoing } from '../shared/personality/traps'
 import {
   addProposals,
@@ -265,6 +266,52 @@ function preloadPath(): string {
 
 function sendOverlay(channel: string, payload: unknown): void {
   if (overlay && !overlay.isDestroyed()) overlay.webContents.send(channel, payload)
+}
+
+function sendSettingsWindow(channel: string, payload: unknown): void {
+  if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send(channel, payload)
+}
+
+/** Tray menu with the Persona submenu (XDE-19); rebuilt whenever the persona changes so the radio stays in sync. */
+function refreshTrayMenu(): void {
+  if (!tray || tray.isDestroyed()) return
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: 'Interact', click: () => setInteractive(true) },
+      { label: 'Settings…', click: () => openSettings() },
+      { label: TRAY_PERSONA_MENU_LABEL, submenu: trayPersonaItems(trayPersonaSelection(settings), pickTrayPersona) },
+      { type: 'separator' },
+      { label: 'Quit Ordis', click: () => app.quit() }
+    ])
+  )
+}
+
+/**
+ * Tray persona pick: same storage rule and the same live effects as settings:save (pack, prompt style layer, voice,
+ * overlay form + theme, context-viz accent), no restart. Settings, if open, follows along on 'ordis:settings'.
+ */
+function pickTrayPersona(choice: TrayPersonaChoice): void {
+  const previous = settings
+  const next: AppSettings = { ...settings }
+  if (!applyTrayPersonaChoice(next, choice)) {
+    refreshTrayMenu()
+    return
+  }
+  try {
+    settings = next
+    saveSettings(settings)
+  } catch (error) {
+    settings = previous
+    console.error('Ordis: persona switch not stored:', error instanceof Error ? error.message : error)
+    refreshTrayMenu()
+    return
+  }
+  setActiveCharacterProfile(activeCharacterProfileFor(settings.characterProfilesEnabled, settings.characterProfile))
+  vizTap.persona(currentVizPersona())
+  const pub = toPublicSettings(settings)
+  sendOverlay('ordis:settings', pub)
+  sendSettingsWindow('ordis:settings', pub)
+  refreshTrayMenu()
 }
 
 function loadPage(win: BrowserWindow, page: 'index' | 'settings'): void {
@@ -966,6 +1013,7 @@ function registerIpc(): void {
     viz?.setEnabled(parseVizEnabled(settings.vizEnabled))
     sendOverlay('ordis:settings', toPublicSettings(settings))
     sendOverlay('ordis:captions', settings.captionsEnabled)
+    refreshTrayMenu()
     return toPublicSettings(settings)
   })
   // history:clear, proposals:* and memory:status are Settings-window controls: same sender rule as fromOverlay.
@@ -1129,14 +1177,7 @@ if (!gotLock) {
     settingsWin = createSettings()
     tray = new Tray(trayIcon())
     tray.setToolTip('Ordis')
-    tray.setContextMenu(
-      Menu.buildFromTemplate([
-        { label: 'Interact', click: () => setInteractive(true) },
-        { label: 'Settings…', click: () => openSettings() },
-        { type: 'separator' },
-        { label: 'Quit Ordis', click: () => app.quit() }
-      ])
-    )
+    refreshTrayMenu()
     tray.on('click', () => setInteractive(!interactive))
     setInteractive(false)
     // Sleep pauses timer clocks on some platforms; re-check wall-clock due times on wake.

@@ -1,6 +1,6 @@
 // Build the standalone offline persona previews (XDE-18):
 //   node scripts/buildPersonaPreviews.mjs [outDir]
-// Default outDir: /workspace/ordis-full-local-pkg
+// Default outDir: out/persona-previews (repo-relative, git-ignored build output)
 // Bundles src/previews/avatarPreview.ts and src/previews/mossVerdinPreview.ts (the REAL ported
 // AvatarPersonaForm / MossVerdinForm) with three 0.170.0 from node_modules into one classic inline script
 // per page, so they run from file:// under a strict no-network CSP. Output is deterministic (no timestamps).
@@ -10,7 +10,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const outDir = resolve(process.argv[2] || '/workspace/ordis-full-local-pkg')
+const outDir = resolve(process.argv[2] || resolve(root, 'out/persona-previews'))
 mkdirSync(outDir, { recursive: true })
 
 const threeVersion = JSON.parse(readFileSync(resolve(root, 'node_modules/three/package.json'), 'utf8')).version

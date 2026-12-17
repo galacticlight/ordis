@@ -1,8 +1,8 @@
 # Ordis neural context window — Mac build and M1 gate G1 (XDE-17)
 
 Everything in this file is **unverified on box**: the box is Linux (x86_64) and cannot compile Swift for macOS,
-run WKWebView, or measure Apple-Silicon GPU contention. Steps follow brief
-`/workspace/ordis-research/05-context-viz-brief.md` §2 #5 and §5 (measurement plan).
+run WKWebView, or measure Apple-Silicon GPU contention. Steps follow the
+context-viz research brief §2 #5 and §5 (measurement plan; an internal note, not in this repo).
 
 ## 0. Prerequisites (Mac mini M1, 16 GB, macOS 13+)
 

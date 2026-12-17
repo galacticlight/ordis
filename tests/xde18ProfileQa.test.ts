@@ -1,5 +1,5 @@
 /**
- * XDE-18 carry-in of XDE-15 Round 2 QA lows (/workspace/ordis-qa/RESULTS-local-xde15-r2.md R2-L1..R2-L3).
+ * XDE-18 carry-in of XDE-15 Round 2 QA lows (local QA report for XDE-15 Round 2, R2-L1..R2-L3).
  * R2-L1: persona system_prompt content check. R2-L2: few_shot[].user cap + clean check. R2-L3: tests that kill
  * mutants Q16 (few_shot assistant clean check), Q17 (Settings badge ignores the switch), Q18 (greeting unfiltered).
  */

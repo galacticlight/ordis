@@ -61,7 +61,9 @@ const personaHost = createPersonaFormHost<OrdisAvatar>({
     return kind === 'avatar' ? new AvatarPersonaForm(el, opts) : new MossVerdinForm(el, opts)
   },
   initialCube: cubeAvatar,
-  onCubeChanged: (c) => profileTheme.setAvatar(c)
+  onCubeChanged: (c) => profileTheme.setAvatar(c),
+  // XDE-18 L3: the host already fell back to the cube; the persona's palette, badge and voice still apply.
+  onFormError: (kind, error) => console.warn('Ordis persona form unavailable, showing the cube:', kind, error instanceof Error ? error.message : error)
 })
 const scene = personaHost.facade
 let captionsEnabled = true
@@ -231,7 +233,12 @@ function applyHarborCue(settings: PublicSettings): void {
   cephalonOn = cephalonEffectActive(settings.cephalonVoiceEnabled, settings.cephalonVoiceIntensity)
   cephalonIntensity = settings.cephalonVoiceIntensity
   const activeProfile = activeCharacterProfileFor(settings.characterProfilesEnabled, settings.characterProfile)
-  personaHost.setProfile(activeProfile)
+  try {
+    personaHost.setProfile(activeProfile)
+  } catch (error) {
+    // Belt and braces (XDE-18 L3): a renderer failure must never skip the theme and voice switch below.
+    console.warn('Ordis persona switch failed:', error instanceof Error ? error.message : error)
+  }
   profileTheme.apply(activeProfile)
   if (audioCtx && cephalonGraph) {
     cephalonGraph.apply(characterVoiceParams(cephalonGraphParams(cephalonIntensity), profileTheme.profile))

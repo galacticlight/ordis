@@ -47,6 +47,8 @@ export interface PersonaForm {
   pause(): void
   resume(): void
   dispose(): void
+  /** True while the form has a live WebGL2 renderer. The persona host falls back to the cube when this is false. */
+  isRendering?(): boolean
 }
 
 /**

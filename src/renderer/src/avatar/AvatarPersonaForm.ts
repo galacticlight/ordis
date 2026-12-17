@@ -1,6 +1,6 @@
 /**
  * Avatar persona replacement form (XDE-18): the 3D "triangle over bar" sculpture from the standalone
- * prototype /workspace/ordis-avatar-persona (src/scene.mjs), ported to a class the overlay can drive on a
+ * Avatar persona prototype (src/scene.mjs, not in this repo), ported to a class the overlay can drive on a
  * sibling transparent canvas. Zero edits to the sealed OrdisAvatar.ts / overlay.css.
  *
  * Surface: setStatus / setState / getState / setVoiceAmp / pushVoice / resize / pause / resume / dispose.
@@ -179,6 +179,11 @@ export class AvatarPersonaForm implements PersonaForm {
     if (!this.glOK) return
     this.applyTier(false)
     if (!this.running) this.drawStill()
+  }
+
+  /** XDE-19: false when WebGL2 was unavailable at construction or the form is disposed (persona host falls back to the cube). */
+  isRendering(): boolean {
+    return this.glOK && !this.disposed
   }
 
   pause(): void {

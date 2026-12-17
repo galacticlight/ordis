@@ -222,14 +222,18 @@ describe('persona form host: construction rules', () => {
     }
   })
 
-  it('switching avatar -> moss-verdin disposes the first form and reuses the sibling canvas', () => {
+  it('switching avatar -> moss-verdin builds the new form on a fresh canvas, then disposes the first form and its canvas (XDE-19)', () => {
     const t = setup()
     t.host.setProfile('avatar')
     t.host.setProfile('moss-verdin')
     expect(t.forms.map((f) => f.kind)).toEqual(['avatar', 'moss-verdin'])
     expect(t.forms[0]!.disposed).toBe(true)
     expect(t.forms[1]!.disposed).toBe(false)
-    expect(t.canvases).toHaveLength(1)
+    expect(t.canvases).toHaveLength(2)
+    expect(t.canvases[0]!.removed).toBe(true)
+    expect(t.parent.children).toEqual([t.avatar, t.canvases[1], t.hit])
+    expect(t.canvases[1]!.style.visibility).toBe('')
+    expect(t.avatar.style.visibility).toBe('hidden')
     expect(t.host.activeKind()).toBe('moss-verdin')
     t.host.setProfile('avatar')
     expect(t.forms[1]!.disposed).toBe(true)

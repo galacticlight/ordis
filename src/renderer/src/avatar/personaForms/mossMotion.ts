@@ -1,5 +1,5 @@
 // Ordis Moss Verdin persona: pure motion functions (no DOM, no GL). Ported to TypeScript from
-// /workspace/ordis-mossverdin-persona/src/motion.mjs (logic unchanged).
+// the Moss Verdin persona prototype's src/motion.mjs (not in this repo; logic unchanged).
 // Everything is a deterministic function of time so stills can be reproduced with ?test=1&t=<s>.
 
 export const TAU = Math.PI * 2;

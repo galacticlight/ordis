@@ -203,7 +203,7 @@ export const CHARACTER_PROFILE_PALETTES: Readonly<Record<CharacterProfileId, Rea
     ink: 0x0f0a1c
   },
   // Muted sage / moss green on portfolio ink (XDE-18; derived from the Moss Verdin form's shader constants,
-  // /workspace/ordis-mossverdin-persona/README.md "Integration note" item 5). Hues 80-140 degrees: no red.
+  // Moss Verdin persona prototype README "Integration note" item 5, not in this repo). Hues 80-140 degrees: no red.
   'moss-verdin': {
     ivory: 0xe3eadb,
     cream: 0xc3d0bb,
@@ -255,7 +255,7 @@ export const CHARACTER_PROFILE_BADGES: Readonly<Record<CharacterProfileId, Profi
       { kind: 'line', x1: 4, y1: 20.5, x2: 20, y2: 20.5 }
     ]
   },
-  // A seed with one sprouting leaf (original glyph, /workspace/ordis-mossverdin-persona/badge/moss-verdin-badge.svg).
+  // A seed with one sprouting leaf (original glyph, Moss Verdin persona prototype badge/moss-verdin-badge.svg, not in this repo).
   'moss-verdin': {
     glyph: 'seed-sprout',
     label: 'MOSS VERDIN',
@@ -313,7 +313,7 @@ const VOICE_TINT: Readonly<Record<CharacterProfileId, Partial<CephalonGraphParam
   // Crisper comms: slower chorus sweep, steadier vibrato, brighter presence.
   'ship-cephalon': { chorusLfoHz: 0.25, vibratoHz: 4.8, presenceHz: 2600, presenceQ: 1.1, shelfHz: 4800 },
   // XDE-18: the old bright Avatar tint (presenceHz 2900, shelfHz 5200) pulled opposite to the dark B6 target
-  // (/workspace/ordis-voice-avatar/REPORT.md F-S8). Avatar and Moss Verdin now voice through their own
+  // (Avatar voice study report F-S8, internal). Avatar and Moss Verdin now voice through their own
   // PersonaVoiceProfile (src/shared/audio/personaVoice.ts) and never enter the Cephalon graph, so no tint here.
   avatar: {},
   'moss-verdin': {}
