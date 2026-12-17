@@ -51,6 +51,12 @@ export function demoCycle(rand: () => number, persona: PagePersona, cycle: numbe
   tokens(7.4, 10.8)
   out.push([11.0, { k: 'tool', tool: 'list_timers', fx: 'read', d: 'allowed-read', ok: true, ms: 25 }])
   tokens(11.3, 12.9)
+  // Citation rails (OATE-11): the finished reply's grounding marks, one knot each on the rail.
+  const turn = hexId(rand)
+  out.push([13.1, { k: 'cite', turn, id: ranked[0]!.id, src: 'memory', ok: true, n: 1 }])
+  out.push([13.25, { k: 'cite', turn, id: hexId(rand), src: 'tool', ok: true, n: 2 }])
+  if (cycle % 2 === 0) out.push([13.6, { k: 'cite', turn, id: hexId(rand), src: 'source', ok: false, n: 1 }])
+  else out.push([13.6, { k: 'cite', turn, id: hexId(rand), src: 'unverified', ok: false, n: 1 }])
   return out.sort((a, b) => a[0] - b[0])
 }
 

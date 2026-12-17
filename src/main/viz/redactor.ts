@@ -9,6 +9,7 @@
  */
 import { createHmac, randomBytes } from 'node:crypto'
 import { isVizPersona, type VizPersona } from '../../shared/viz/persona'
+import { CITATION_SOURCES, type CitationSource } from './citations'
 
 export const VIZ_TIERS = ['local', 'harbor', 'offline'] as const
 export type VizTier = (typeof VIZ_TIERS)[number]
@@ -47,9 +48,11 @@ export type VizEvent =
   | { k: 'mem'; mode: 'ranked' | 'all'; total: number; items: Array<{ id: string; s: number }> }
   | { k: 'ref'; id: string; tool: VizTool }
   | { k: 'persona'; p: VizPersona }
+  /** Citation rail mark (OATE-11): turn id, optional salted source id, category, verified, bucketed count. */
+  | { k: 'cite'; turn: string; id: string; src: CitationSource; ok: boolean; n: number }
 
 export type VizEventKind = VizEvent['k']
-export const VIZ_EVENT_KINDS: readonly VizEventKind[] = ['tier', 'ft', 'tok', 'tool', 'mem', 'ref', 'persona']
+export const VIZ_EVENT_KINDS: readonly VizEventKind[] = ['tier', 'ft', 'tok', 'tool', 'mem', 'ref', 'persona', 'cite']
 
 function bucket(edges: readonly number[], value: unknown): number | null {
   if (typeof value !== 'number' || !Number.isFinite(value)) return null
@@ -80,13 +83,13 @@ function oneOf<T extends string>(list: readonly T[], value: unknown): T | null {
 export interface Redactor {
   redact(raw: unknown): VizEvent | null
   /** Salted id for tests and diagnostics; never exposes the key. */
-  idFor(domain: 'mem' | 'ref', raw: string): string
+  idFor(domain: 'mem' | 'ref' | 'cite', raw: string): string
 }
 
 /** A fresh 32-byte key per session (per helper launch) unless a key is injected (tests). */
 export function createRedactor(key: Buffer = randomBytes(32)): Redactor {
   const sessionKey = Buffer.from(key)
-  const idFor = (domain: 'mem' | 'ref', raw: string): string =>
+  const idFor = (domain: 'mem' | 'ref' | 'cite', raw: string): string =>
     createHmac('sha256', sessionKey).update(domain).update('\u0000').update(raw).digest('hex').slice(0, ID_HEX)
 
   const redact = (raw: unknown): VizEvent | null => {
@@ -135,6 +138,27 @@ export function createRedactor(key: Buffer = randomBytes(32)): Redactor {
         const path = own(raw, 'path')
         if (typeof path !== 'string' || path.length === 0) return null
         return { k: 'ref', id: idFor('ref', path), tool: oneOf(VIZ_TOOLS, own(raw, 'tool')) ?? 'other' }
+      }
+      case 'citation': {
+        // OATE-11 citation rail. verified is derived from the category, never trusted from input:
+        // only tool- and memory-backed marks are grounded; explicit source markers are claims, unverified is unverified.
+        const src = oneOf(CITATION_SOURCES, own(raw, 'source'))
+        const turn = own(raw, 'turn')
+        if (!src || typeof turn !== 'number' || !Number.isFinite(turn)) return null
+        const key = own(raw, 'key')
+        const out: VizEvent = {
+          k: 'cite',
+          turn: idFor('cite', 'turn\u0000' + String(Math.trunc(turn))),
+          src,
+          ok: src === 'tool' || src === 'memory',
+          n: bucketCount(own(raw, 'count')) ?? 0,
+          // Salted source id; aggregate marks (source / unverified, or a missing key) get a per-category id.
+          id:
+            (src === 'tool' || src === 'memory') && typeof key === 'string' && key.length > 0
+              ? idFor('cite', src + '\u0000' + key)
+              : idFor('cite', 'agg\u0000' + src)
+        }
+        return out
       }
       case 'persona': {
         const p = own(raw, 'persona')

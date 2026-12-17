@@ -54,7 +54,8 @@ const ALLOWED_KEYS: Record<VizEvent['k'], string[]> = {
   tool: ['k', 'tool', 'fx', 'd', 'ok', 'ms'],
   mem: ['k', 'mode', 'total', 'items'],
   ref: ['k', 'id', 'tool'],
-  persona: ['k', 'p']
+  persona: ['k', 'p'],
+  cite: ['k', 'turn', 'src', 'ok', 'n']
 }
 
 /** Every string leaf must be an allowlisted enum value or a 16-hex id. */
@@ -70,11 +71,15 @@ function assertAllowlisted(ev: VizEvent): void {
     'other',
     ...VIZ_PERSONAS,
     'ranked',
-    'all'
+    'all',
+    'tool',
+    'memory',
+    'source',
+    'unverified'
   ])
   const walk = (v: unknown, key: string): void => {
     if (typeof v === 'string') {
-      if (key === 'id') expect(v).toMatch(HEX16)
+      if (key === 'id' || key === 'turn') expect(v).toMatch(HEX16)
       else expect(enums.has(v), 'string ' + JSON.stringify(v) + ' at ' + key).toBe(true)
     } else if (typeof v === 'number') {
       expect(Number.isFinite(v)).toBe(true)

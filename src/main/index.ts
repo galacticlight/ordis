@@ -105,6 +105,8 @@ import { resolveVizHelper } from './viz/helperPath'
 import { spawnVizHelper } from './viz/helperProcess'
 import { applyVizSettings, parseVizEnabled, resolveVizPatch } from '../shared/viz/settings'
 import { vizPersonaFor } from '../shared/viz/persona'
+import { classifyCitations } from './viz/citations'
+import { itemsFromMemory } from '../shared/memory/retrieval'
 
 let overlay: BrowserWindow | null = null
 let settingsWin: BrowserWindow | null = null
@@ -815,6 +817,10 @@ async function runChat(text: string): Promise<void> {
   }
   // Tool runs this turn: audited, and used to keep a file-derived reply out of Harbor's history (S6).
   const toolRecords: ToolRunRecord[] = []
+  // Citation rails (OATE-11): null unless the visualizer is on, so vizEnabled=false does no extra work.
+  const citeTurn = vizTap.beginCitationTurn()
+  let citeTier: string | null = null
+  let citeFailed = false
   try {
     const messages = composeMessages(memory, history.slice(0, -1), trimmed, vizTap.active ? (r) => vizTap.retrieval(r) : undefined)
     const live = new LiveCaptionGuard()
@@ -843,6 +849,7 @@ async function runChat(text: string): Promise<void> {
       vizTap.chain(event)
       if (event.type === 'tier') {
         tier = event.tier
+        citeTier = event.tier
         harborFault = event.skipped.find((skip) => skip.tier === 'harbor' && skip.reason !== HARBOR_UNLINKED)?.reason ?? null
         if (event.tier !== 'offline') sendOverlay('ordis:status', 'speaking')
         return
@@ -902,8 +909,21 @@ async function runChat(text: string): Promise<void> {
     }
   } catch (error) {
     if (abort.signal.aborted) return
+    citeFailed = true
     const message = error instanceof LlmError ? error.message : error instanceof Error ? error.message : 'Vocalizer fault'
     speakCanned(`Operator, the live link failed (${message}). ${offlineReply(trimmed, config)}`)
+  }
+  if (citeTurn && vizTap.active && !citeFailed) {
+    // Observe only: classification never touches the reply, history or the prompt.
+    try {
+      const marks = classifyCitations(
+        { reply: full, tier: citeTier, tools: citeTurn.tools, memory: citeTurn.memory },
+        citeTurn.memory ? itemsFromMemory(memory) : []
+      )
+      for (const mark of marks) vizTap.citation(citeTurn.seq, mark)
+    } catch {
+      // a visualizer failure must never break the chat turn
+    }
   }
   const reply = tagReplyPersona(newMessage('ordis', full))
   // A reply produced after a shared-file tool ran may paraphrase file contents: replay it to the local tier only.

@@ -12,6 +12,10 @@ export type PageEvent =
   | { k: 'mem'; mode: 'ranked' | 'all'; total: number; items: Array<{ id: string; s: number }> }
   | { k: 'ref'; id: string; tool: string }
   | { k: 'persona'; p: PagePersona }
+  | { k: 'cite'; turn: string; id: string; src: CiteSource; ok: boolean; n: number }
+
+export type CiteSource = 'tool' | 'memory' | 'source' | 'unverified'
+export const CITE_SOURCES: readonly string[] = ['tool', 'memory', 'source', 'unverified']
 
 export const MAX_LINE_BYTES = 4096
 export const MAX_EVENTS_PER_FRAME = 128
@@ -79,6 +83,13 @@ export function parseEvent(e: unknown): PageEvent | null {
     case 'ref': {
       if (typeof o.id !== 'string' || !HEX_ID.test(o.id)) return null
       return { k: 'ref', id: o.id, tool: one(TOOLS, o.tool) ?? 'other' }
+    }
+    case 'cite': {
+      // Citation rail mark: ids must be 16-hex; `ok` is re-derived from the category (tool/memory grounded).
+      const src = one(CITE_SOURCES, o.src)
+      if (!src || typeof o.turn !== 'string' || !HEX_ID.test(o.turn)) return null
+      if (typeof o.id !== 'string' || !HEX_ID.test(o.id)) return null
+      return { k: 'cite', turn: o.turn, id: o.id, src: src as CiteSource, ok: src === 'tool' || src === 'memory', n: num(o.n, 4096) ?? 0 }
     }
     case 'persona':
       return isPagePersona(o.p) ? { k: 'persona', p: o.p } : null

@@ -76,6 +76,8 @@ interface Thread {
 interface Knot {
   t: number
   born: number
+  /** Citation rail mark (OATE-11): grounded marks pulse in the accent; unverified ones stay dim. Absent = file ref. */
+  dim?: boolean
 }
 
 function quad(p0: V2, c: V2, p1: V2, t: number): V2 {
@@ -543,6 +545,11 @@ export class ContextScene {
       case 'ref':
         this.addKnot(ev.id)
         break
+      case 'cite':
+        // Citation rails hook (OATE-11): grounded (verified) marks send the bead and a bright knot; unverified
+        // marks (explicit source markers, ungrounded claims) leave a softly dim knot and no bead.
+        this.addKnot(ev.id, !ev.ok)
+        break
     }
   }
 
@@ -588,11 +595,11 @@ export class ContextScene {
     th.line.visible = true
   }
 
-  private addKnot(id: string): void {
+  private addKnot(id: string, dim = false): void {
     const t = 0.15 + ((hash32(id) % 1000) / 1000) * 0.55
-    this.knots.push({ t, born: this.time + 1.1 })
+    this.knots.push({ t, born: this.time + (dim ? 0.2 : 1.1), dim })
     while (this.knots.length > KNOT_POOL) this.knots.shift()
-    this.bead = { start: this.time, to: t }
+    if (!dim) this.bead = { start: this.time, to: t }
   }
 
   // ---------- frame ----------
@@ -695,7 +702,8 @@ export class ContextScene {
         const p = this.rail[Math.min(RAIL_VERTS - 1, Math.round(k.t * (RAIL_VERTS - 1)))]!
         pos.setXYZ(i, p[0], p[1], 0)
         const age = t - k.born
-        act.setX(i, age < 0 ? 0 : easeOut(age / 0.25) * Math.exp(-age / (TAU_S * 3)) * 0.8)
+        const peak = k.dim ? 0.22 : 0.8
+        act.setX(i, age < 0 ? 0 : easeOut(age / (k.dim ? 0.6 : 0.25)) * Math.exp(-age / (TAU_S * 3)) * peak)
       }
       pos.needsUpdate = true
       act.needsUpdate = true

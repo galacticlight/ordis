@@ -67,7 +67,7 @@ describe('viz demo stream', () => {
         kinds.add(ev.k as string)
       }
     }
-    expect([...kinds].sort()).toEqual(['ft', 'mem', 'persona', 'ref', 'tier', 'tok', 'tool'])
+    expect([...kinds].sort()).toEqual(['cite', 'ft', 'mem', 'persona', 'ref', 'tier', 'tok', 'tool'])
   })
 })
 
