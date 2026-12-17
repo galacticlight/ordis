@@ -104,13 +104,26 @@ export class ProfileTheme {
   private themedCss = false
 
   constructor(
-    private readonly avatar: ThemableAvatar,
+    private avatar: ThemableAvatar,
     private readonly style: ThemableStyle | null,
     private readonly badge: BadgeHost | null = null
   ) {}
 
   get profile(): ActiveCharacterProfile {
     return this.current
+  }
+
+  /**
+   * Re-point at a newly constructed cube (XDE-18 persona host recreates OrdisAvatar on #avatar after a
+   * replacement persona form is switched off). Captured originals belonged to the previous cube, so they
+   * are dropped; if a profile is currently on, it is painted onto the new cube. CSS tokens and badge are
+   * untouched here.
+   */
+  setAvatar(avatar: ThemableAvatar): void {
+    if (avatar === this.avatar) return
+    this.avatar = avatar
+    this.originals.clear()
+    if (this.current !== null) this.paintAvatar(CHARACTER_PROFILE_PALETTES[this.current])
   }
 
   /** Returns true when anything changed. null (off) before any profile was on changes nothing at all. */

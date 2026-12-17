@@ -11,7 +11,7 @@
  * and the renderer shows no tint and no badge. "On" with 'ordis' selected shows the Ordis skin, badge
  * and behaviour modifier on top of the same base pack.
  *
- * ADDING A PROFILE (extension point; a 4th profile, "Moss Verdin", is planned for a later task and is NOT built):
+ * ADDING A PROFILE (extension point; the 4th profile, "Moss Verdin" ('moss-verdin'), was added this way in XDE-18):
  *   1. Add its id to CHARACTER_PROFILE_IDS below.
  *   2. TypeScript then refuses to compile until every Record<CharacterProfileId, ...> in this file has an entry:
  *      CHARACTER_PROFILE_LABELS, CHARACTER_PROFILE_FILES, CHARACTER_PROFILE_PALETTES, CHARACTER_PROFILE_BADGES,
@@ -25,7 +25,7 @@
  */
 import type { CephalonGraphParams } from '../audio/cephalonVoice'
 
-export const CHARACTER_PROFILE_IDS = ['ordis', 'ship-cephalon', 'avatar'] as const
+export const CHARACTER_PROFILE_IDS = ['ordis', 'ship-cephalon', 'avatar', 'moss-verdin'] as const
 export type CharacterProfileId = (typeof CHARACTER_PROFILE_IDS)[number]
 /** null = the setting is off (the default): today's Ordis, no tint, no badge, no modifier. */
 export type ActiveCharacterProfile = CharacterProfileId | null
@@ -36,14 +36,16 @@ export const CHARACTER_PROFILES_DEFAULT_ENABLED = false
 export const CHARACTER_PROFILE_LABELS: Readonly<Record<CharacterProfileId, string>> = {
   ordis: 'Ordis',
   'ship-cephalon': 'Ship Cephalon',
-  avatar: 'Avatar'
+  avatar: 'Avatar',
+  'moss-verdin': 'Moss Verdin'
 }
 
 /** Persona YAML per profile, all in the personality/ folder next to ordis.v1.yaml. */
 export const CHARACTER_PROFILE_FILES: Readonly<Record<CharacterProfileId, string>> = {
   ordis: 'ordis.v1.yaml',
   'ship-cephalon': 'ship-cephalon.v1.yaml',
-  avatar: 'avatar.v1.yaml'
+  avatar: 'avatar.v1.yaml',
+  'moss-verdin': 'moss-verdin.v1.yaml'
 }
 
 /**
@@ -199,6 +201,17 @@ export const CHARACTER_PROFILE_PALETTES: Readonly<Record<CharacterProfileId, Rea
     cyan: 0x6b3fc9,
     cyanHi: 0xb39cf0,
     ink: 0x0f0a1c
+  },
+  // Muted sage / moss green on portfolio ink (XDE-18; derived from the Moss Verdin form's shader constants,
+  // /workspace/ordis-mossverdin-persona/README.md "Integration note" item 5). Hues 80-140 degrees: no red.
+  'moss-verdin': {
+    ivory: 0xe3eadb,
+    cream: 0xc3d0bb,
+    gold: 0x809e80,
+    goldHi: 0xb3ccb0,
+    cyan: 0x455f40,
+    cyanHi: 0xb8e6bd,
+    ink: 0x0b0a09
   }
 }
 
@@ -211,9 +224,11 @@ export type BadgeShape =
 
 export interface ProfileBadge {
   /** Short glyph name (also the data attribute tests read). */
-  glyph: 'circle-in-diamond' | 'chevron' | 'triangle-over-bar'
+  glyph: 'circle-in-diamond' | 'chevron' | 'triangle-over-bar' | 'seed-sprout'
   /** Uppercase text shown next to the glyph. */
   label: string
+  /** Optional compact label for narrow surfaces (exposed as data-short-label); the badge itself shows label. */
+  shortLabel?: string
   shapes: readonly BadgeShape[]
 }
 
@@ -239,6 +254,18 @@ export const CHARACTER_PROFILE_BADGES: Readonly<Record<CharacterProfileId, Profi
       { kind: 'polygon', points: '12,3 20,16 4,16' },
       { kind: 'line', x1: 4, y1: 20.5, x2: 20, y2: 20.5 }
     ]
+  },
+  // A seed with one sprouting leaf (original glyph, /workspace/ordis-mossverdin-persona/badge/moss-verdin-badge.svg).
+  'moss-verdin': {
+    glyph: 'seed-sprout',
+    label: 'MOSS VERDIN',
+    shortLabel: 'MOSS',
+    shapes: [
+      { kind: 'circle', cx: 12, cy: 17.8, r: 3.4 },
+      { kind: 'polyline', points: '12,14.4 11.8,11.6 12.6,9.4' },
+      { kind: 'polygon', points: '12.6,9.4 13.4,6.6 15.4,4.6 19.6,3.6 18.8,7.2 16.6,9.2 12.6,9.4' },
+      { kind: 'line', x1: 12.6, y1: 9.4, x2: 17.4, y2: 5.4 }
+    ]
   }
 }
 
@@ -253,7 +280,9 @@ export const CHARACTER_PROFILE_BEHAVIOUR: Readonly<Record<CharacterProfileId, st
   'ship-cephalon':
     'Terse and operational. Lead with the status or the answer. Short declarative sentences, or a checklist of at most four items. No preamble, no filler, minimal hedging. End with one next action, then stop.',
   avatar:
-    'Direct, tactical, mission-focused, efficiency-driven. Open with the objective in one line. Then give the plan as numbered steps in priority order, then the immediate next action. Cut anything that does not move the mission forward. Decisive wording; hedge only for real uncertainty or real risk, and say which.'
+    'Direct, tactical, mission-focused, efficiency-driven. Open with the objective in one line. Then give the plan as numbered steps in priority order, then the immediate next action. Cut anything that does not move the mission forward. Decisive wording; hedge only for real uncertainty or real risk, and say which.',
+  'moss-verdin':
+    'Warm, nurturing, direct and efficient. Give the answer first in one plain sentence, then the next steps in order, kept short. Care shows in the wording and in noticing the Operator\'s rest and pace, never in extra length. Calm and steady; no flattery, no filler.'
 }
 
 export const PROFILE_STYLE_HEADER = 'PROFILE STYLE LAYER'
@@ -283,8 +312,11 @@ const VOICE_TINT: Readonly<Record<CharacterProfileId, Partial<CephalonGraphParam
   ordis: {},
   // Crisper comms: slower chorus sweep, steadier vibrato, brighter presence.
   'ship-cephalon': { chorusLfoHz: 0.25, vibratoHz: 4.8, presenceHz: 2600, presenceQ: 1.1, shelfHz: 4800 },
-  // Tighter and more clipped: quicker sweep, little vibrato drift, a forward presence band.
-  avatar: { chorusLfoHz: 0.5, vibratoHz: 6.2, tremoloHz: 5.5, presenceHz: 2900, presenceQ: 1.3, shelfHz: 5200 }
+  // XDE-18: the old bright Avatar tint (presenceHz 2900, shelfHz 5200) pulled opposite to the dark B6 target
+  // (/workspace/ordis-voice-avatar/REPORT.md F-S8). Avatar and Moss Verdin now voice through their own
+  // PersonaVoiceProfile (src/shared/audio/personaVoice.ts) and never enter the Cephalon graph, so no tint here.
+  avatar: {},
+  'moss-verdin': {}
 }
 
 export function characterVoiceParams(params: CephalonGraphParams, profile: ActiveCharacterProfile): CephalonGraphParams {

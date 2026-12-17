@@ -38,7 +38,12 @@ const KOKORO_COMMON_FILES = [
   "tokenizer_config.json",
   "onnx/model_quantized.onnx",
   "voices/am_michael.bin",
-  "voices/am_puck.bin"
+  "voices/am_puck.bin",
+  // XDE-18 persona voices: Avatar B6 blend (am_onyx + am_fenrir), Moss Verdin M3 blend (af_heart + af_nicole).
+  "voices/am_onyx.bin",
+  "voices/am_fenrir.bin",
+  "voices/af_heart.bin",
+  "voices/af_nicole.bin"
 ]
 const KOKORO_FP32_FILE = "onnx/model.onnx"
 

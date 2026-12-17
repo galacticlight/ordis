@@ -1,10 +1,29 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { DEFAULT_RADIO, modulateRadio } from '../shared/audio/radioFilter'
+import { createRequire } from 'node:module'
+import { dirname, join } from 'node:path'
+import { applyPersonaRadio, DEFAULT_RADIO, modulateRadio } from '../shared/audio/radioFilter'
+import {
+  blendStyleTensors,
+  isNonDefaultPersonaVoice,
+  stockVoiceFor,
+  styleRowOffset,
+  validateVoiceSource,
+  voiceSourceKey,
+  splitClauses,
+  KOKORO_STYLE_LENGTH,
+  type PersonaKokoroVoice,
+  type PersonaVoiceProfile,
+  type PersonaVoiceSource
+} from '../shared/audio/personaVoice'
 import { float32ToInt16 } from '../shared/audio/wav'
 
 export const KOKORO_MODEL_ID = 'onnx-community/Kokoro-82M-v1.0-ONNX'
-export const KOKORO_VOICES = ['am_michael', 'am_puck'] as const
+/**
+ * Allowed owned Apache-2.0 Kokoro voices. am_michael/am_puck are the selectable default voices;
+ * am_onyx, am_fenrir (Avatar B6 blend) and af_heart, af_nicole (Moss Verdin M3 blend) are used only
+ * by opt-in persona voices. The default voice stays am_michael and kokoroVoice() is unchanged.
+ */
+export const KOKORO_VOICES = ['am_michael', 'am_puck', 'am_onyx', 'am_fenrir', 'af_heart', 'af_nicole'] as const
 export type KokoroVoice = (typeof KOKORO_VOICES)[number]
 export const KOKORO_VOICE: KokoroVoice = 'am_michael'
 export const KOKORO_DEVICE = 'cpu' as const
@@ -92,6 +111,16 @@ type KokoroHandle = {
     text: string,
     options: { voice: KokoroVoice; speed: number }
   ) => Promise<{ audio?: Float32Array; sampling_rate?: number }>
+  /** Internal kokoro-js 1.2.1 members used only by the persona blend wrapper (feature-checked). */
+  model?: unknown
+}
+
+type PersonaKokoroHandle = {
+  generate: (
+    text: string,
+    options: { voice: PersonaKokoroVoice; speed: number }
+  ) => Promise<{ audio?: Float32Array; sampling_rate?: number }>
+  model?: unknown
 }
 
 type TransformersEnv = {
@@ -399,9 +428,13 @@ export function warmupKokoro(): void {
   })
 }
 
-export async function synthesizeKokoro(text: string): Promise<TtsResult | null> {
+export async function synthesizeKokoro(
+  text: string,
+  persona?: PersonaVoiceProfile | null
+): Promise<TtsResult | null> {
   const trimmed = text.trim()
   if (!trimmed) return null
+  if (isNonDefaultPersonaVoice(persona)) return synthesizePersonaKokoro(trimmed, persona)
   if (!instance) {
     if (!loading) warmupKokoro()
     if (loading) {
@@ -453,4 +486,249 @@ export function resetKokoroForTests(): void {
   appVersion = ''
   archOverride = null
   testLoader = null
+}
+
+// ---------------------------------------------------------------------------------------------
+// Per-persona synthesis (XDE-18 voice lane). Reached only when synthesizeKokoro receives a
+// non-default persona (Avatar / Moss Verdin). The default path above is untouched.
+// ---------------------------------------------------------------------------------------------
+
+export type PersonaSynthResult = { sampleRate: number; pcm: Int16Array }
+
+type StyleTensorLike = { data?: unknown; dims?: readonly number[] }
+type ModelInputs = { input_ids?: { dims?: readonly number[] }; style?: StyleTensorLike } & Record<string, unknown>
+type ModelFn = (inputs: ModelInputs) => Promise<unknown>
+
+const personaStyleCache = new Map<string, Float32Array>()
+const personaStyleLoads = new Map<string, number>()
+let personaVoiceLoaderForTests: ((id: PersonaKokoroVoice) => Promise<Float32Array>) | null = null
+let blendMissLogged = false
+let wrappedHandle: KokoroHandle | null = null
+let activeStyle: Float32Array | null = null
+let personaChain: Promise<unknown> = Promise.resolve()
+
+/** Test hook: replace the voice .bin loader. */
+export function setPersonaVoiceLoaderForTests(loader: ((id: PersonaKokoroVoice) => Promise<Float32Array>) | null): void {
+  personaVoiceLoaderForTests = loader
+}
+
+/** Test hook: clear persona style caches and wrapper state. */
+export function resetPersonaVoiceForTests(): void {
+  personaStyleCache.clear()
+  personaStyleLoads.clear()
+  blendMissLogged = false
+  wrappedHandle = null
+  activeStyle = null
+  personaChain = Promise.resolve()
+}
+
+/** Test/diagnostic: how many times a style tensor was loaded/computed for a key. */
+export function personaStyleLoadCountForTests(key: string): number {
+  return personaStyleLoads.get(key) ?? 0
+}
+
+function kokoroVoicesDir(): string {
+  const req = createRequire(import.meta.url)
+  // kokoro-js resolves to <pkg>/dist/kokoro.js (node export); voices live in <pkg>/voices.
+  return join(dirname(req.resolve('kokoro-js')), '..', 'voices')
+}
+
+async function loadVoiceTensor(id: PersonaKokoroVoice): Promise<Float32Array> {
+  if (personaVoiceLoaderForTests) return personaVoiceLoaderForTests(id)
+  const buf = readFileSync(join(kokoroVoicesDir(), `${id}.bin`))
+  return new Float32Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength))
+}
+
+/** Resolve a persona's full style tensor once (stock .bin or precomputed blend) and cache it. */
+export async function resolvePersonaStyle(source: PersonaVoiceSource): Promise<Float32Array | null> {
+  const key = voiceSourceKey(source)
+  const cached = personaStyleCache.get(key)
+  if (cached) return cached
+  if (!validateVoiceSource(source).ok) return null
+  let tensor: Float32Array
+  if (source.kind === 'builtin') {
+    tensor = await loadVoiceTensor(source.id)
+  } else {
+    const parts = await Promise.all(
+      source.parts.map(async (p) => ({ tensor: await loadVoiceTensor(p.id), weight: p.weight }))
+    )
+    tensor = blendStyleTensors(parts)
+  }
+  if (tensor.length !== KOKORO_STYLE_LENGTH) {
+    throw new Error(`voice style tensor has ${tensor.length} floats, expected ${KOKORO_STYLE_LENGTH}`)
+  }
+  personaStyleCache.set(key, tensor)
+  personaStyleLoads.set(key, (personaStyleLoads.get(key) ?? 0) + 1)
+  return tensor
+}
+
+/**
+ * Install the style-override wrapper once per loaded handle: when a persona blend is active, the
+ * model call's `style` input is replaced by the matching row of the cached blend tensor (same row
+ * rule as kokoro-js generate_from_ids). Relies on the internal `tts.model` member of kokoro-js
+ * 1.2.1 (REPORT F-S5); returns false when that member is not a function.
+ */
+async function ensureBlendWrapper(handle: KokoroHandle): Promise<boolean> {
+  if (wrappedHandle === handle) return true
+  const model = handle.model
+  if (typeof model !== 'function') return false
+  const hf = await import('@huggingface/transformers')
+  const TensorCtor = hf.Tensor as unknown as new (type: string, data: Float32Array, dims: number[]) => unknown
+  // transformers.js models are Callable instances: typeof 'function' but no Function.prototype.bind.
+  const orig = model as ModelFn
+  const wrapped: ModelFn = (inputs) => {
+    const style = activeStyle
+    const dims = inputs?.input_ids?.dims
+    if (style && dims && dims.length > 0) {
+      const n = dims[dims.length - 1] ?? 0
+      const off = styleRowOffset(n)
+      const row = style.slice(off, off + 256)
+      inputs = { ...inputs, style: new TensorCtor('float32', row, [1, 256]) as StyleTensorLike }
+    }
+    return Reflect.apply(orig as (...a: unknown[]) => Promise<unknown>, orig, [inputs])
+  }
+  try {
+    handle.model = wrapped
+  } catch {
+    return false
+  }
+  if (handle.model !== wrapped) return false
+  wrappedHandle = handle
+  return true
+}
+
+function logBlendMissOnce(reason: string): void {
+  if (blendMissLogged) return
+  blendMissLogged = true
+  console.error(`Ordis persona voice blend unavailable (${reason}); using the nearest stock voice`)
+}
+
+/** 10 ms linear fade-in/out on a clause (render.mjs: f = min(240, len >> 2)). */
+export function applyClauseFades(audio: Float32Array, sampleRate: number, fadeMs: number): Float32Array {
+  const out = Float32Array.from(audio)
+  if (fadeMs <= 0) return out
+  const f = Math.min(Math.round((sampleRate * fadeMs) / 1000), out.length >> 2)
+  for (let i = 0; i < f; i++) {
+    out[i] = out[i]! * (i / f)
+    out[out.length - 1 - i] = out[out.length - 1 - i]! * (i / f)
+  }
+  return out
+}
+
+/** Join clause audio with `gapMs` of digital silence between clauses. */
+export function joinClausesWithSilence(
+  parts: readonly Float32Array[],
+  sampleRate: number,
+  gapMs: number
+): Float32Array {
+  const gap = Math.max(0, Math.round((sampleRate * gapMs) / 1000))
+  let total = 0
+  for (const p of parts) total += p.length
+  total += gap * Math.max(0, parts.length - 1)
+  const out = new Float32Array(total)
+  let at = 0
+  parts.forEach((p, i) => {
+    if (i > 0) at += gap
+    out.set(p, at)
+    at += p.length
+  })
+  return out
+}
+
+async function generatePersonaPart(
+  handle: PersonaKokoroHandle,
+  text: string,
+  persona: PersonaVoiceProfile,
+  style: Float32Array | null
+): Promise<{ audio?: Float32Array; sampling_rate?: number }> {
+  const voice = stockVoiceFor(persona.voice)
+  if (!style || persona.voice.kind === 'builtin') {
+    return handle.generate(text, { voice, speed: persona.speed })
+  }
+  // Serialize blended generations so concurrent calls never see each other's style.
+  const run = personaChain.then(async () => {
+    activeStyle = style
+    try {
+      return await handle.generate(text, { voice, speed: persona.speed })
+    } finally {
+      activeStyle = null
+    }
+  })
+  personaChain = run.catch(() => undefined)
+  return run
+}
+
+async function synthesizePersonaKokoro(
+  trimmed: string,
+  persona: PersonaVoiceProfile
+): Promise<PersonaSynthResult | null> {
+  if (!instance) {
+    if (!loading) warmupKokoro()
+    if (loading) {
+      instance = await loading
+    }
+  }
+  if (!instance) {
+    console.error('Ordis Kokoro synth missed: model is not loaded')
+    return null
+  }
+  const handle = instance as unknown as PersonaKokoroHandle
+  try {
+    let style: Float32Array | null = null
+    if (persona.voice.kind === 'blend') {
+      try {
+        if (await ensureBlendWrapper(instance)) {
+          style = await resolvePersonaStyle(persona.voice)
+          if (!style) logBlendMissOnce('invalid blend')
+        } else {
+          logBlendMissOnce('internal model API missing')
+        }
+      } catch (error) {
+        style = null
+        logBlendMissOnce(error instanceof Error ? error.message : String(error))
+      }
+    } else {
+      // Stock voice: kokoro-js loads it by name itself.
+      style = null
+    }
+    const clauses =
+      persona.pauses.splitClauses && persona.pauses.clauseGapMs > 0 ? splitClauses(trimmed) : [trimmed]
+    const segments = clauses.length > 0 ? clauses : [trimmed]
+    const parts: Float32Array[] = []
+    let sampleRate = 0
+    for (const clause of segments) {
+      const raw = await generatePersonaPart(handle, clause, persona, style)
+      const audio = raw.audio
+      if (!audio || !raw.sampling_rate || audio.length < 16) {
+        console.error('Ordis Kokoro synth missed: empty audio')
+        return null
+      }
+      const sanity = inspectKokoroOutput(audio)
+      if (!sanity.ok) {
+        logGateReject(sanity.reason ?? 'rms')
+        return null
+      }
+      sampleRate = raw.sampling_rate
+      parts.push(segments.length > 1 ? applyClauseFades(audio, sampleRate, persona.clauseFadeMs) : audio)
+    }
+    const joined = parts.length > 1 ? joinClausesWithSilence(parts, sampleRate, persona.pauses.clauseGapMs) : parts[0]!
+    const filtered = applyPersonaRadio(joined, sampleRate, persona)
+    return { sampleRate, pcm: float32ToInt16(filtered) }
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    console.error('Ordis Kokoro synth missed:', detail)
+    return null
+  }
+}
+
+/** Preload persona style tensors (stock or blend) without synthesizing. Never reloads the model. */
+export async function preloadPersonaVoices(personas: readonly PersonaVoiceProfile[]): Promise<void> {
+  for (const p of personas) {
+    if (p.voice.kind !== 'blend') continue
+    try {
+      await resolvePersonaStyle(p.voice)
+    } catch (error) {
+      logBlendMissOnce(error instanceof Error ? error.message : String(error))
+    }
+  }
 }

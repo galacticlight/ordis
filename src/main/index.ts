@@ -65,8 +65,17 @@ import {
   routePlayback,
   startRendererTimedPlayback,
   VOICE_STOP_CHANNEL,
-  VoiceStopper
+  VoiceStopper,
+  personaClipDurationMs,
+  personaClipNeedsRenderer,
+  personaClipUsesCephalon,
+  personaTagForClip,
+  personaVoicePayload,
+  startRendererTimedPlaybackFor,
+  tagPersonaClip,
+  type PersonaClipTag
 } from './speechRouting'
+import { personaVoiceFor } from '../shared/audio/personaVoice'
 import { handleForgetConfirmTurn, type PendingForgetConfirm } from '../shared/memory/operatorMemory'
 import {
   createTaskClock,
@@ -107,6 +116,10 @@ let audit: AuditLog = { record: () => undefined }
 // Neural context visualizer (XDE-17, opt-in): the tap has no listener and nothing is spawned while vizEnabled is off.
 const vizTap = new VizTap()
 let viz: VizController | null = null
+/** Hard cap on how long quit waits for the viz helper to exit. */
+const VIZ_QUIT_CAP_MS = 2000
+/** EOF grace used on quit (toggle-off keeps the 1500 ms default). */
+const VIZ_QUIT_GRACE_MS = 300
 // File references reach the tap only while it has a listener (fileRef returns at once otherwise).
 setFileReferenceObserver((realPath, tool) => vizTap.fileRef(realPath, tool))
 let pendingProposals: MemoryProposal[] = []
@@ -392,17 +405,39 @@ function voiceEffectOn(): boolean {
 const sendVoiceStop = (): void => sendOverlay(VOICE_STOP_CHANNEL, true)
 const voiceStopper = new VoiceStopper({ effectOn: voiceEffectOn, sendStop: sendVoiceStop })
 
+/** Persona voice for speech: null while character profiles are off or for ordis / ship-cephalon (today's path). */
+function activeSpeechPersona(): ReturnType<typeof personaVoiceFor> {
+  return personaVoiceFor(activeCharacterProfileFor(settings.characterProfilesEnabled, settings.characterProfile))
+}
+
 const speechQueue = new SpeechQueue({
   synth: async (sentence) => {
-    const clip = await enqueueSynthesize(sentence)
+    const persona = activeSpeechPersona()
+    if (!persona) {
+      const clip = await enqueueSynthesize(sentence)
+      if (!clip) return null
+      return applyVoiceEffect(clip, sentence, voiceEffectOn(), settings.cephalonVoiceIntensity)
+    }
+    // Persona captured here, when the job enters the tts queue.
+    const clip = await enqueueSynthesize(sentence, persona)
     if (!clip) return null
-    return applyVoiceEffect(clip, sentence, voiceEffectOn(), settings.cephalonVoiceIntensity)
+    const tag: PersonaClipTag = { persona, engine: clip.engine ?? 'kokoro' }
+    const out = personaClipUsesCephalon(tag)
+      ? applyVoiceEffect(clip, sentence, voiceEffectOn(), settings.cephalonVoiceIntensity)
+      : { sampleRate: clip.sampleRate, pcm: clip.pcm }
+    tagPersonaClip(out, tag)
+    return out
   },
   cancelSynth: cancelTtsQueue,
   play: (clip) => {
     if (!interactive) {
       console.error('Ordis playback missed: overlay is click-through')
       return { done: Promise.resolve(), stop: () => undefined }
+    }
+    const personaTag = personaTagForClip(clip)
+    if (personaClipNeedsRenderer(personaTag)) {
+      // Avatar (detune/DSP) and Moss Verdin (raw) play in the renderer Web Audio path: afplay cannot detune or fade.
+      return startRendererTimedPlaybackFor(clip, { sendStop: sendVoiceStop, durationMs: personaClipDurationMs(clip, personaTag) })
     }
     return routePlayback(clip, {
       effectOn: voiceEffectOn(),
@@ -413,14 +448,18 @@ const speechQueue = new SpeechQueue({
   },
   onPlay: ({ pcm, started }) => {
     if (!interactive) return
-    const rendererSpeakers = voiceEffectOn()
+    const personaTag = personaTagForClip(pcm)
+    const personaRenderer = personaClipNeedsRenderer(personaTag)
+    const rendererSpeakers = voiceEffectOn() || personaRenderer
     if (!started && !rendererSpeakers) console.error('Ordis playback missed: native player unavailable')
     else voiceIn.noteAudioStarted()
     const bytes = Buffer.from(pcm.pcm.buffer, pcm.pcm.byteOffset, pcm.pcm.byteLength)
     // speakers:true means main already started afplay; the overlay must not double-play.
-    const speakers = overlaySpeakersFlag(started, rendererSpeakers)
+    const speakers = personaRenderer ? false : overlaySpeakersFlag(started, rendererSpeakers)
     voiceStopper.noteClip(speakers)
-    sendOverlay('ordis:voice', { sampleRate: pcm.sampleRate, pcm: bytes, speakers })
+    const personaFields = personaVoicePayload(personaTag)
+    if (personaFields) sendOverlay('ordis:voice', { sampleRate: pcm.sampleRate, pcm: bytes, speakers, ...personaFields })
+    else sendOverlay('ordis:voice', { sampleRate: pcm.sampleRate, pcm: bytes, speakers })
   },
   onSkip: (_text, reason) => {
     if (reason === 'synth-failed') console.error('Ordis playback missed: synthesizer returned empty')
@@ -842,7 +881,9 @@ function createViz(): VizController {
         platform: process.platform,
         resourcesPath: typeof process.resourcesPath === 'string' ? process.resourcesPath : undefined,
         appPath: app.getAppPath(),
-        exists: (p) => existsSync(p)
+        exists: (p) => existsSync(p),
+        // ORDIS_VIZ_HELPER / ORDIS_VIZ_HTML overrides are for dev only; packaged builds ignore them (QA XDE-17 F3).
+        allowOverrides: !app.isPackaged
       }),
     spawnHelper: (command, args) => spawnVizHelper(command, args),
     persona: currentVizPersona,
@@ -1108,8 +1149,27 @@ if (!gotLock) {
     }
   })
 
-  app.on('before-quit', () => {
-    // Ends the helper's stdin now (it exits on EOF); bounded SIGTERM fallback inside.
+  // Quit waits (bounded) for the viz helper to exit: EOF, then SIGTERM, then SIGKILL (QA XDE-17 F1).
+  let vizQuitState: 'idle' | 'waiting' | 'done' = 'idle'
+  app.on('before-quit', (event) => {
+    if (viz?.running && vizQuitState !== 'done') {
+      event.preventDefault()
+      if (vizQuitState === 'idle') {
+        vizQuitState = 'waiting'
+        let cap: ReturnType<typeof setTimeout> | undefined
+        const capped = new Promise<void>((resolve) => {
+          cap = setTimeout(resolve, VIZ_QUIT_CAP_MS)
+        })
+        // Short EOF grace so SIGTERM (after 300 ms) and SIGKILL (after 300 + 1000 ms) both fit inside the cap.
+        void Promise.race([viz.shutdown(VIZ_QUIT_GRACE_MS).catch(() => undefined), capped]).finally(() => {
+          if (cap) clearTimeout(cap)
+          vizQuitState = 'done'
+          app.quit()
+        })
+      }
+      return
+    }
+    // Ends the helper's stdin if it is still around (no-op once detached).
     void viz?.shutdown()
     confirmBroker.denyAll()
     stopCursorPoll()
@@ -1123,6 +1183,7 @@ if (!gotLock) {
   app.on('window-all-closed', () => app.quit())
   app.on('will-quit', () => {
     globalShortcut.unregisterAll()
-    void viz?.shutdown()
+    // Already shut down (and awaited) in before-quit when the helper was running; never start a second shutdown.
+    if (vizQuitState === 'idle') void viz?.shutdown()
   })
 }

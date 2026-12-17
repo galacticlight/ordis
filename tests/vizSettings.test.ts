@@ -101,8 +101,13 @@ describe('vizEnabled wiring (source)', () => {
     expect(main).toMatch(/applyVizSettings\(next, resolveVizPatch\(patch, next\)\)/)
     expect(main).toMatch(/viz\?\.setEnabled\(parseVizEnabled\(settings\.vizEnabled\)\)/)
     expect(main).toMatch(/viz = createViz\(\)\n\s*viz\.setEnabled\(parseVizEnabled\(settings\.vizEnabled\)\)/)
-    expect(main).toMatch(/app\.on\('before-quit', \(\) => \{\n[^\n]*\n\s*void viz\?\.shutdown\(\)/)
-    expect(main).toMatch(/app\.on\('will-quit', \(\) => \{\n\s*globalShortcut\.unregisterAll\(\)\n\s*void viz\?\.shutdown\(\)/)
+    // QA XDE-17 F1: quit holds (preventDefault once) until the helper exited, capped; will-quit never double-shuts.
+    expect(main).toMatch(/app\.on\('before-quit', \(event\) => \{/)
+    expect(main).toMatch(/if \(viz\?\.running && vizQuitState !== 'done'\) \{\n\s*event\.preventDefault\(\)/)
+    expect(main).toMatch(/Promise\.race\(\[viz\.shutdown\(VIZ_QUIT_GRACE_MS\)/)
+    expect(main).toMatch(/vizQuitState = 'done'\n\s*app\.quit\(\)/)
+    expect(main).toMatch(/app\.on\('will-quit', \(\) => \{\n\s*globalShortcut\.unregisterAll\(\)\n[^\n]*\n\s*if \(vizQuitState === 'idle'\) void viz\?\.shutdown\(\)/)
+    expect(main).toMatch(/const VIZ_QUIT_CAP_MS = 2000\b/)
   })
 
   it('all five sources are tapped (chain, tokens, tool record, retrieval, file reference)', () => {

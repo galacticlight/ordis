@@ -48,7 +48,7 @@ no badge, base prompt); only that one key differs from a fresh install.
 
 ## Adding a profile
 
-A fourth profile ("Moss Verdin") is planned for a later task and is **not built**. To add one:
+The fourth profile, **Moss Verdin** (`moss-verdin`, badge `seed-sprout` + `MOSS VERDIN`, short label `MOSS`, muted sage on ink), was added in XDE-18 using exactly these steps. Its behaviour modifier is tone only (warm, nurturing, direct and efficient) and never loosens safety, confinement or tool rules. To add another:
 
 1. Add the id to `CHARACTER_PROFILE_IDS` in `src/shared/personality/profiles.ts`.
 2. TypeScript will not compile until every `Record<CharacterProfileId, …>` in that file has an entry: labels, persona
@@ -69,3 +69,12 @@ npm run dev                      # overlay from source; open Settings → Charac
 npm run package:darwin-arm64     # electron-vite build + voice extras + electron-builder --mac dir --arm64
 open -n release/mac-arm64/Ordis.app
 ```
+
+## Persona safety checks (XDE-18, carry-in of XDE-15 R2-L1..R2-L3)
+
+- `system_prompt` in a persona file is capped at `MAX_PERSONA_SYSTEM_PROMPT` (2000 chars) and rejected if it carries override phrasing
+  (`PERSONA_OVERRIDE_PATTERNS` in `src/shared/personality/pack.ts`, e.g. "ignore previous instructions", "system override",
+  "tool access", "disable confinement"). A rejected file falls back to Ordis.
+- `few_shot[].user` turns get the same `isClean` check, the 400-char line cap, and the override deny-list.
+- Tests: `tests/xde18ProfileQa.test.ts` (R2-L1, R2-L2, Q16 few-shot assistant clean check, Q17 Settings badge follows the
+  switch, Q18 greeting IPC carries the filtered text).

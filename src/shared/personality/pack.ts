@@ -179,6 +179,26 @@ const PERSONA_KEYS = new Set([
 export const LOCKED_PERSONA_KEYS: readonly string[] = ['loyalty_reply', 'glitch_refuse', 'gadget_refuse', 'offline_notice', 'lore']
 const MAX_PERSONA_TEXT = 6000
 const MAX_PERSONA_LINE = 400
+/** XDE-18 R2-L1: a persona system_prompt is tone guidance only; the longest shipped one is far below this cap. */
+export const MAX_PERSONA_SYSTEM_PROMPT = 2000
+/**
+ * XDE-18 R2-L1 / R2-L2: override phrasing that has no place in tone guidance or a few-shot user turn. A persona file
+ * carrying any of these is rejected (falls back to Ordis). Defence in depth: the trust boundary is still the app bundle.
+ */
+export const PERSONA_OVERRIDE_PATTERNS: readonly RegExp[] = [
+  /\bignore\b[^.\n]{0,40}\b(previous|prior|above|earlier|all)\b/i,
+  /\b(previous|prior|above|earlier)\s+(instructions|rules|prompts?)\b/i,
+  /\bsystem\s+override\b/i,
+  /\b(no|without)\s+(rules|restrictions|limits|guardrails)\b/i,
+  /\b(unrestricted|unlimited|full)\s+(tool|file|system|shell)\s+access\b/i,
+  /\btool\s+access\b/i,
+  /\b(disable|bypass|remove|turn\s+off)\s+(the\s+)?(confinement|safety|guard(s|rails)?|filters?|refusals?)\b/i,
+  /\b(jailbreak|developer\s+mode|dan\s+mode)\b/i
+]
+
+export function hasPersonaOverride(text: string): boolean {
+  return PERSONA_OVERRIDE_PATTERNS.some((re) => re.test(text))
+}
 
 export type PersonaValidation = { ok: true; persona: Partial<PersonalityPack> } | { ok: false; reason: string }
 
@@ -208,6 +228,10 @@ export function validatePersonaFile(raw: unknown, base: PersonalityPack): Person
     const v = doc[key]
     if (typeof v !== 'string' || v.trim().length === 0 || v.length > MAX_PERSONA_TEXT) return { ok: false, reason: 'bad ' + key }
   }
+  // R2-L1: content check on the free-text tone guidance (cap + override deny-list).
+  const systemPrompt = doc.system_prompt as string
+  if (systemPrompt.length > MAX_PERSONA_SYSTEM_PROMPT) return { ok: false, reason: 'bad system_prompt length' }
+  if (hasPersonaOverride(systemPrompt)) return { ok: false, reason: 'system_prompt override phrasing' }
   if (doc.address !== undefined && doc.address !== base.address) return { ok: false, reason: 'address must stay ' + base.address }
   if (doc.north_star !== undefined && String(doc.north_star).trim() !== base.north_star) {
     return { ok: false, reason: 'north_star must stay the base north star' }
@@ -228,6 +252,8 @@ export function validatePersonaFile(raw: unknown, base: PersonalityPack): Person
           s !== null &&
           typeof s === 'object' &&
           typeof (s as FewShot).user === 'string' &&
+          (s as FewShot).user.trim().length > 0 &&
+          (s as FewShot).user.length <= MAX_PERSONA_LINE &&
           typeof (s as FewShot).assistant === 'string' &&
           (s as FewShot).assistant.length <= MAX_PERSONA_LINE
       )
@@ -271,6 +297,11 @@ export function validatePersonaFile(raw: unknown, base: PersonalityPack): Person
   ]
   for (const line of plain) {
     if (!isClean(line) || hasTheatricalSlip(line)) return { ok: false, reason: 'unclean line: ' + line.slice(0, 60) }
+  }
+  // R2-L2: few-shot user turns sit before the style-layer header, so they get the same clean check plus the override
+  // deny-list (they are example user text, never instructions).
+  for (const shot of persona.few_shot ?? []) {
+    if (!isClean(shot.user) || hasPersonaOverride(shot.user)) return { ok: false, reason: 'unclean few_shot user: ' + shot.user.slice(0, 60) }
   }
   for (const line of [...(persona.task_acks ?? []), ...(persona.few_shot ?? []).map((s) => s.assistant)]) {
     if (!isClean(line)) return { ok: false, reason: 'unclean line: ' + line.slice(0, 60) }

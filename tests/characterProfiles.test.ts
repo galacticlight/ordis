@@ -92,7 +92,8 @@ const BASELINE = {
 const PROFILE_PROMPT_SHA: Record<CharacterProfileId, readonly [string, string]> = {
   ordis: ['f026724d0dfc6aa1077f7573c9e058a008adc7c32f4bf6fd2a6b147547cd5e42', 'f428b8e4457ebf02c4e8be86c5ed2937388c4fddec7f1c7d0848d9316d133d08'],
   'ship-cephalon': ['cac509ad839a603f683f00b92ba1dd622da856f7bfe7758984a80e23cbb8d929', 'fe6a6b2c15e26542a7dfdd604abb418312fe3e27b656088f2d2fbf9653268ffc'],
-  avatar: ['7ded928df507b3cffff4fe20462783638d26c93ef728153809ba4f88792232a7', 'ba1eae480ba00a697bc899ac6ef3ae0c814ee13fc19b4b4a2a1e655be9567647']
+  avatar: ['7ded928df507b3cffff4fe20462783638d26c93ef728153809ba4f88792232a7', 'ba1eae480ba00a697bc899ac6ef3ae0c814ee13fc19b4b4a2a1e655be9567647'],
+  'moss-verdin': ['7588f4f866c641a0add148501508fce1edf18c30d54b33c7c4072bff4b716291', '254c301887569bb89b2d63a7f316d1d175fdf036acfa3be1d5fe0fdfba47280f']
 }
 
 const SEALS = {
@@ -370,7 +371,8 @@ describe('A: behaviour style modifier in the built prompt', () => {
     expect(prompts['ship-cephalon']).toMatch(/Terse and operational/)
     expect(prompts.ordis).toMatch(/Analytical and lore-rich/)
     expect(prompts.ordis).toMatch(/Keep the warmth, the Operator address, light third person, and the occasional theatrical slip/)
-    expect(new Set(Object.values(prompts)).size).toBe(3)
+    expect(prompts['moss-verdin']).toMatch(/Warm, nurturing, direct and efficient/)
+    expect(new Set(Object.values(prompts)).size).toBe(4)
     for (const id of CHARACTER_PROFILE_IDS) {
       for (const other of CHARACTER_PROFILE_IDS) {
         if (other !== id) expect(prompts[id]).not.toContain(CHARACTER_PROFILE_BEHAVIOUR[other])
@@ -392,7 +394,7 @@ describe('A: behaviour style modifier in the built prompt', () => {
     expect(pack.profile_voice?.length).toBeGreaterThan(0)
     expect(prompt.indexOf(pack.profile_voice!)).toBeGreaterThan(prompt.indexOf(PROFILE_STYLE_HEADER))
     expect(prompt).toContain(pack.task_acks[0]!)
-    expect(prompt).toContain(id === 'avatar' ? 'Avatar profile' : 'Ship Cephalon profile')
+    expect(prompt).toContain({ avatar: 'Avatar profile', 'ship-cephalon': 'Ship Cephalon profile', 'moss-verdin': 'Moss Verdin profile' }[id as 'avatar'])
   })
 
   it('tool permissions are identical in every profile and off', () => {
@@ -661,6 +663,10 @@ describe('B: skins and badges', () => {
     expect(CHARACTER_PROFILE_BADGES.ordis.shapes.map((s) => s.kind)).toEqual(['polygon', 'circle'])
     expect(CHARACTER_PROFILE_BADGES['ship-cephalon'].shapes.map((s) => s.kind)).toEqual(['polyline'])
     expect(CHARACTER_PROFILE_BADGES.avatar.shapes.map((s) => s.kind)).toEqual(['polygon', 'line'])
+    expect(CHARACTER_PROFILE_BADGES['moss-verdin'].glyph).toBe('seed-sprout')
+    expect(CHARACTER_PROFILE_BADGES['moss-verdin'].label).toBe('MOSS VERDIN')
+    expect(CHARACTER_PROFILE_BADGES['moss-verdin'].shortLabel).toBe('MOSS')
+    expect(CHARACTER_PROFILE_BADGES['moss-verdin'].shapes.map((s) => s.kind)).toEqual(['circle', 'polyline', 'polygon', 'line'])
     const shapeKeys = CHARACTER_PROFILE_IDS.map((id) => JSON.stringify(CHARACTER_PROFILE_BADGES[id].shapes))
     expect(new Set(shapeKeys).size).toBe(CHARACTER_PROFILE_IDS.length)
   })
@@ -785,15 +791,28 @@ describe('B: skins and badges', () => {
 
   it('both windows wire the same badge: overlay via ProfileTheme, Settings via DomBadgeHost', () => {
     const overlay = src('src/renderer/src/overlay.ts')
-    expect(overlay).toContain('new ProfileTheme(scene, document.documentElement.style, new DomBadgeHost(document as unknown as BadgeDocument))')
-    expect(overlay).toContain('profileTheme.apply(activeCharacterProfileFor(settings.characterProfilesEnabled, settings.characterProfile))')
+    expect(overlay).toContain('new ProfileTheme(cubeAvatar, document.documentElement.style, new DomBadgeHost(document as unknown as BadgeDocument))')
+    // XDE-18: the profile is resolved once and fed to the persona form host and the theme.
+    expect(overlay).toContain('const activeProfile = activeCharacterProfileFor(settings.characterProfilesEnabled, settings.characterProfile)')
+    expect(overlay).toContain('profileTheme.apply(activeProfile)')
     expect(overlay).not.toMatch(/cephalonGraph\.apply\(cephalonGraphParams\(/)
     const settingsUi = src('src/renderer/src/settings.ts')
     expect(settingsUi).toContain("new DomBadgeHost(document as unknown as BadgeDocument, { top: '10px', right: '12px' })")
     expect((settingsUi.match(/syncBadge\(profileBadge, activeCharacterProfileFor\(/g) ?? []).length).toBe(2)
   })
 
-  it.each(PROFILES)('%s tints the Cephalon voice through existing graph params only', (id) => {
+  // XDE-18: Avatar and Moss Verdin no longer enter the Cephalon graph (they voice through their PersonaVoiceProfile),
+  // so their tint is empty and the old bright Avatar tint is gone. Ship Cephalon keeps its tint.
+  it.each(['avatar', 'moss-verdin'] as const)('%s carries no Cephalon tint (persona voice profile replaces it)', (id) => {
+    for (const intensity of [0, 0.5, 1]) {
+      const params = cephalonGraphParams(intensity)
+      expect(characterVoiceParams(params, id)).toBe(params)
+    }
+    const p = cephalonGraphParams(0.5)
+    expect(characterVoiceParams(p, id)).toBe(p)
+  })
+
+  it.each(['ship-cephalon'] as const)('%s tints the Cephalon voice through existing graph params only', (id) => {
     for (const intensity of [0, 0.5, 1]) {
       const params = cephalonGraphParams(intensity)
       const tinted = characterVoiceParams(params, id)
@@ -870,8 +889,10 @@ describe('E: extension point for a fourth profile', () => {
     expect(options).toEqual([...CHARACTER_PROFILE_IDS])
   })
 
-  it('the planned fourth profile is documented but not built', () => {
-    expect((CHARACTER_PROFILE_IDS as readonly string[]).some((id) => /moss/i.test(id))).toBe(false)
+  // XDE-18: this guard used to assert the fourth profile was NOT built; it now flips on purpose to assert it is registered.
+  it('the fourth profile (Moss Verdin) is registered and documented', () => {
+    expect(CHARACTER_PROFILE_IDS).toEqual(['ordis', 'ship-cephalon', 'avatar', 'moss-verdin'])
+    expect(CHARACTER_PROFILE_FILES['moss-verdin']).toBe('moss-verdin.v1.yaml')
     expect(src('docs/character-profiles.md')).toMatch(/## Adding a profile/)
     expect(src('docs/character-profiles.md')).toMatch(/Moss Verdin/)
     expect(src('src/shared/personality/profiles.ts')).toMatch(/ADDING A PROFILE/)

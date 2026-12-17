@@ -4,7 +4,8 @@
  *
  * Live input: the Swift helper calls window.__ordisVizPushLine(line) (one NDJSON line from Electron main) via
  * WKWebView callAsyncJavaScript. window.__ordisVizPush(frame) takes an already-parsed frame object.
- * URL params: demo=1 (synthetic replay), persona=ordis|ship-cephalon|avatar, quality=high|mid|low, seed=<n>.
+ * URL params: demo=1 (synthetic replay), persona=ordis|ship-cephalon|avatar|moss-verdin|cycle (cycle: demo rotates
+ * through all four personas, one per cycle), quality=high|mid|low, seed=<n>.
  */
 import { startDemo } from './demo'
 import { Governor, QUALITY_SPECS, type Quality } from './governor'
@@ -22,6 +23,7 @@ declare global {
 
 const params = new URLSearchParams(location.search)
 const personaParam = params.get('persona')
+const cyclePersonas = personaParam === 'cycle'
 const persona: PagePersona = isPagePersona(personaParam) ? personaParam : 'ordis'
 const qualityParam = params.get('quality')
 const lockedQuality = qualityParam === 'high' || qualityParam === 'mid' || qualityParam === 'low' ? (qualityParam as Quality) : null
@@ -120,5 +122,5 @@ window.__ordisVizState = () => ({
 
 if (params.get('demo') === '1') {
   const seed = Number(params.get('seed') ?? '17')
-  startDemo((line) => window.__ordisVizPushLine!(line), persona, Number.isFinite(seed) ? seed : 17)
+  startDemo((line) => window.__ordisVizPushLine!(line), persona, Number.isFinite(seed) ? seed : 17, cyclePersonas)
 }

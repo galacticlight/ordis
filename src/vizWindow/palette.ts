@@ -4,13 +4,14 @@
  */
 export const INK = 0x0b0a09
 
-export type PagePersona = 'ordis' | 'ship-cephalon' | 'avatar'
-export const PAGE_PERSONAS: readonly PagePersona[] = ['ordis', 'ship-cephalon', 'avatar']
+export type PagePersona = 'ordis' | 'ship-cephalon' | 'avatar' | 'moss-verdin'
+export const PAGE_PERSONAS: readonly PagePersona[] = ['ordis', 'ship-cephalon', 'avatar', 'moss-verdin']
 
 export const PAGE_ACCENTS: Readonly<Record<PagePersona, { accent: number; secondary: number }>> = {
   ordis: { accent: 0xc4a46a, secondary: 0xc3ccd2 },
   'ship-cephalon': { accent: 0x3fc7d9, secondary: 0x8ea4b8 },
-  avatar: { accent: 0x8c6fd6, secondary: 0xb39cf0 }
+  avatar: { accent: 0x8c6fd6, secondary: 0xb39cf0 },
+  'moss-verdin': { accent: 0x809e80, secondary: 0xb3ccb0 }
 }
 
 export function isPagePersona(v: unknown): v is PagePersona {

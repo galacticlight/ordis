@@ -77,6 +77,7 @@ export function createBadge(
   root.setAttribute('aria-label', 'Character profile: ' + spec.label)
   root.setAttribute('data-profile', profile)
   root.setAttribute('data-glyph', spec.glyph)
+  if (spec.shortLabel) root.setAttribute('data-short-label', spec.shortLabel)
   const css: Array<[string, string]> = [
     ['position', 'fixed'],
     ['top', position.top],

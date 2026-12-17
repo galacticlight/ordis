@@ -1,8 +1,10 @@
 /**
  * Where the macOS visualizer helper and its page live (XDE-17). Pure, so it is unit tested.
  *
- * Order: ORDIS_VIZ_HELPER / ORDIS_VIZ_HTML env overrides (dev, tests) -> packaged resources/viz/ ->
- * the repo's `swift build -c release` output. Not darwin and no override: no helper (logged, no-op).
+ * Order: ORDIS_VIZ_HELPER / ORDIS_VIZ_HTML env overrides (dev and tests only: honored only when
+ * `allowOverrides` is true, i.e. `!app.isPackaged`; packaged builds ignore them, XDE-17 QA F3)
+ * -> packaged resources/viz/ -> the repo's `swift build -c release` output.
+ * Not darwin and no (allowed) override: no helper (logged, no-op).
  */
 import { join } from 'node:path'
 
@@ -20,14 +22,18 @@ export function resolveVizHelper(input: {
   resourcesPath?: string
   appPath?: string
   exists: (path: string) => boolean
+  /** Honor ORDIS_VIZ_HELPER / ORDIS_VIZ_HTML. Pass `!app.isPackaged`. Omitted = ignored (safe default). */
+  allowOverrides?: boolean
 }): VizHelperLocation | { reason: string } {
   const { env, platform, exists } = input
-  const override = env.ORDIS_VIZ_HELPER?.trim()
+  const allowOverrides = input.allowOverrides === true
+  const override = allowOverrides ? env.ORDIS_VIZ_HELPER?.trim() : undefined
+  const htmlOverride = allowOverrides ? env.ORDIS_VIZ_HTML?.trim() : undefined
   if (!override && platform !== 'darwin') return { reason: 'unsupported platform ' + platform + ' (helper is darwin-arm64 only)' }
   const commands: string[] = []
   const pages: string[] = []
   if (override) commands.push(override)
-  if (env.ORDIS_VIZ_HTML?.trim()) pages.push(env.ORDIS_VIZ_HTML.trim())
+  if (htmlOverride) pages.push(htmlOverride)
   if (input.resourcesPath) {
     commands.push(join(input.resourcesPath, 'viz', VIZ_HELPER_NAME))
     pages.push(join(input.resourcesPath, 'viz', VIZ_HTML_NAME))

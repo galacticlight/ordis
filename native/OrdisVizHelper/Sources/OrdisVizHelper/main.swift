@@ -1,7 +1,9 @@
 // OrdisVizHelper (XDE-17): companion window for the Ordis neural context visualizer.
 //
 // Spawned by Electron main (src/main/viz/helperProcess.ts) with:
-//   OrdisVizHelper --html <path/to/ordis-viz.html> [--beside x,y,w,h]
+//   OrdisVizHelper --html <path/to/ordis-viz.html> [--beside x,y,w,h] [--quality high|mid|low]
+// --html takes a plain file path (no ?query: URL(fileURLWithPath:) would make it part of the name).
+// --quality is appended to the page URL as ?quality=<tier>, which the page reads (src/vizWindow/main.ts).
 // stdin: NDJSON frames from the main-process coalescer (<= 30 Hz, <= 4 KB per line, ids/enums/buckets only).
 // Each valid line is forwarded to the page with callAsyncJavaScript (the line is passed as an argument, never
 // spliced into script source). stdin EOF -> NSApp.terminate. Closing the window quits the helper, which Electron
@@ -24,7 +26,11 @@ struct Options {
     var html: URL?
     /// Overlay bounds in Electron screen coordinates (points, top-left origin of the primary display).
     var beside: NSRect?
+    /// Optional fixed render quality: high | mid | low.
+    var quality: String?
 }
+
+let qualityTiers: Set<String> = ["high", "mid", "low"]
 
 func parseOptions(_ args: [String]) -> Options {
     var options = Options()
@@ -35,6 +41,9 @@ func parseOptions(_ args: [String]) -> Options {
         switch arg {
         case "--html":
             if let next { options.html = URL(fileURLWithPath: next) }
+            i += 2
+        case "--quality":
+            if let next, qualityTiers.contains(next) { options.quality = next }
             i += 2
         case "--beside":
             if let next {
@@ -63,10 +72,26 @@ final class StdinReader {
         DispatchQueue.global(qos: .utility).async {
             let handle = FileHandle.standardInput
             var buffer = Data()
+            // After an overlong line is discarded, ignore everything up to (and including) its newline.
+            var skippingOverlong = false
             while true {
-                let chunk = handle.availableData // blocks; empty at EOF
+                let chunk: Data
+                do {
+                    // nil at EOF. Throws on a read error (unlike availableData, which raises), so exit cleanly.
+                    guard let data = try handle.read(upToCount: 65536) else { break }
+                    chunk = data
+                } catch {
+                    log("stdin read error; exiting")
+                    break
+                }
                 if chunk.isEmpty { break }
-                buffer.append(chunk)
+                var rest = chunk
+                if skippingOverlong {
+                    guard let nl = rest.firstIndex(of: 0x0A) else { continue }
+                    rest = Data(rest[rest.index(after: nl)...])
+                    skippingOverlong = false
+                }
+                buffer.append(rest)
                 while let nl = buffer.firstIndex(of: 0x0A) {
                     let lineData = Data(buffer[buffer.startIndex..<nl])
                     buffer.removeSubrange(buffer.startIndex...nl)
@@ -75,7 +100,10 @@ final class StdinReader {
                     }
                 }
                 // A line longer than the cap can never be valid: discard it rather than grow without bound.
-                if buffer.count > maxLineBytes * 4 { buffer.removeAll(keepingCapacity: true) }
+                if buffer.count > maxLineBytes * 4 {
+                    buffer.removeAll(keepingCapacity: true)
+                    skippingOverlong = true
+                }
             }
             DispatchQueue.main.async { onEOF() }
         }
@@ -88,6 +116,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var webView: WKWebView?
     private var ready = false
     private var queued: [String] = []
+    /// The exact page URL that was loaded (with ?quality= when requested); the only navigation allowed.
+    private var pageURL: URL?
     private let reader = StdinReader()
 
     init(options: Options) {
@@ -128,8 +158,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         // Show without stealing focus from whatever the Operator is doing.
         win.orderFrontRegardless()
 
+        var page = html.standardizedFileURL
+        if let quality = options.quality, var components = URLComponents(url: page, resolvingAgainstBaseURL: false) {
+            components.queryItems = [URLQueryItem(name: "quality", value: quality)]
+            if let withQuery = components.url { page = withQuery }
+        }
+        pageURL = page
         installNoNetworkRules { [weak self] in
-            self?.webView?.loadFileURL(html, allowingReadAccessTo: html.deletingLastPathComponent())
+            // The page is a single self-contained file: read access to that one file only.
+            self?.webView?.loadFileURL(page, allowingReadAccessTo: html)
         }
         reader.start(
             onLine: { [weak self] line in self?.forward(line) },
@@ -196,13 +233,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         for line in pending { forward(line) }
     }
 
-    /// Only the bundled file page may load; every other navigation is cancelled.
+    /// Only the exact bundled page may load (same standardized file URL, fragment ignored); everything else is cancelled.
     func webView(
         _ webView: WKWebView,
         decidePolicyFor navigationAction: WKNavigationAction,
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
     ) {
-        decisionHandler(navigationAction.request.url?.isFileURL == true ? .allow : .cancel)
+        guard let target = navigationAction.request.url, let allowed = pageURL, target.isFileURL else {
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(Self.samePage(target, allowed) ? .allow : .cancel)
+    }
+
+    static func samePage(_ a: URL, _ b: URL) -> Bool {
+        func strip(_ url: URL) -> URL? {
+            guard var c = URLComponents(url: url.standardizedFileURL, resolvingAgainstBaseURL: false) else { return nil }
+            c.fragment = nil
+            return c.url
+        }
+        guard let x = strip(a), let y = strip(b) else { return false }
+        return x == y
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

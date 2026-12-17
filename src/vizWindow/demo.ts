@@ -3,7 +3,7 @@
  * writes ({v:1,seq,drop,ev:[...]}), pushed through the same window.__ordisVizPushLine entrypoint the Swift helper
  * calls. Every id is a random 16-hex string, like a salted HMAC id; nothing here is real data.
  */
-import type { PagePersona } from './palette'
+import { PAGE_PERSONAS, type PagePersona } from './palette'
 
 export function mulberry32(seed: number): () => number {
   let a = seed >>> 0
@@ -61,7 +61,12 @@ export interface DemoPlayer {
 }
 
 /** Plays cycles forever at <= 30 frames/s, batching events per frame like the coalescer. */
-export function startDemo(push: (line: string) => boolean, persona: PagePersona, seed = 17): DemoPlayer {
+export function startDemo(
+  push: (line: string) => boolean,
+  persona: PagePersona,
+  seed = 17,
+  cyclePersonas = false
+): DemoPlayer {
   const rand = mulberry32(seed)
   let cycle = 0
   let events = demoCycle(rand, persona, cycle)
@@ -80,7 +85,10 @@ export function startDemo(push: (line: string) => boolean, persona: PagePersona,
     if (batch.length > 0) push(JSON.stringify({ v: 1, seq: ++seq, drop: 0, ev: batch }))
     if (t >= DEMO_CYCLE_S) {
       cycle++
-      events = demoCycle(rand, persona, cycle)
+      // persona=cycle: rotate through all four personas, announcing each at the start of its cycle.
+      const p = cyclePersonas ? PAGE_PERSONAS[cycle % PAGE_PERSONAS.length]! : persona
+      events = demoCycle(rand, p, cycle)
+      if (cyclePersonas) events = [[0, { k: 'persona', p }], ...events]
       cursor = 0
       cycleStart = performance.now()
     }

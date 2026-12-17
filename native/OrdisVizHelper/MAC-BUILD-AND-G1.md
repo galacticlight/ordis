@@ -34,7 +34,8 @@ Expected: a dark panel opens beside where the overlay would be, a few pulses tra
 quits by itself about 3 s later when the pipe closes (stdin EOF). If it stays open, that is a bug: report it.
 
 Optional, page preview only (no Swift needed): open
-`file:///…/ordis-viz.html?demo=1&persona=ordis` in Safari (also `ship-cephalon`, `avatar`).
+`file:///…/ordis-viz.html?demo=1&persona=ordis` in Safari (also `ship-cephalon`, `avatar`, `moss-verdin`;
+`persona=cycle` rotates through all four, one per 16 s demo cycle).
 
 ## 2. Run inside Ordis
 
@@ -43,7 +44,8 @@ npm run dev
 ```
 
 Settings → tick **Neural context window** → Save. The panel opens beside the cube. Untick → Save: the panel closes
-(Electron ends the helper's stdin; it exits on EOF, SIGTERM after 1.5 s if not). Quitting Ordis also closes it.
+(Electron ends the helper's stdin; it exits on EOF, SIGTERM after 1.5 s if not, then SIGKILL 1 s after SIGTERM if it
+still has not exited). Quitting Ordis also closes it: quit waits for the helper to exit, capped at 2 s.
 Closing the panel with its close button turns it off for this session only.
 
 Check after quitting: `pgrep -fl OrdisVizHelper` prints nothing.
@@ -67,8 +69,20 @@ echo "tok/s drop %: $(echo "scale=2; (1 - $(med m2-tps.txt)/$(med m1-tps.txt))*1
 echo "first-token p50 delta ms: $(echo "$(med m2-ft.txt) - $(med m1-ft.txt)" | bc)"
 ```
 
-**If G1 fails on the M1** (brief 05 §5): (a) try `?quality=low` by setting the page URL param in
-`src/main/viz/controller.ts` helperArgs or by forcing the low tier; (b) pause rendering while a reply generates
+**If G1 fails on the M1** (brief 05 §5): (a) try the low render tier with the helper's `--quality low` argument
+(`high`, `mid` or `low`). Do **not** append `?quality=low` to the `--html` path: the helper turns `--html` into a URL
+with `URL(fileURLWithPath:)`, which percent-encodes `?` into the file name, so the page would not be found. `--quality`
+makes the helper append `?quality=low` to the page URL itself (via `URLComponents`), and the page locks that tier
+(`src/vizWindow/main.ts`). From Ordis, `helperArgs(html, beside, quality)` in `src/main/viz/controller.ts` can pass it
+(the optional `quality` controller dependency; not wired to a setting). By hand:
+
+```sh
+"$H" --html "$P" --quality low < frames.ndjson
+```
+
+For the page alone, open `file:///…/ordis-viz.html?demo=1&quality=low` in Safari.
+
+Other options: (b) pause rendering while a reply generates
 (queue events, replay as one bloom); (c) move the renderer to Metal (trade study T1). Repeat on the M5 Pro
 (~2026-12-19) per §5 step M4.
 

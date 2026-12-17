@@ -13,6 +13,17 @@ import { cephalonEffectActive, cephalonGraphParams } from '../../shared/audio/ce
 import { activeCharacterProfileFor, characterVoiceParams } from '../../shared/personality/profiles'
 import { ProfileTheme } from './profileTheme'
 import { DomBadgeHost, type BadgeDocument } from './profileBadge'
+import {
+  fadeOutAndStopPersonaClip,
+  personaPlaybackModeFor,
+  startPersonaClip,
+  type ActivePersonaClip,
+  type PersonaPlaybackMode
+} from './personaGraph'
+import { PERSONA_VOICE_PROFILES } from '../../shared/audio/personaVoice'
+import { AvatarPersonaForm } from './avatar/AvatarPersonaForm'
+import { MossVerdinForm } from './avatar/MossVerdinForm'
+import { createPersonaFormHost, type AvatarCanvasLike, type CanvasLike } from './personaFormHost'
 
 function must<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id)
@@ -34,9 +45,25 @@ const btnTuck = must<HTMLButtonElement>('btn-tuck')
 const harborCue = must<HTMLDivElement>('harbor-cue')
 const btnPtt = must<HTMLButtonElement>('btn-ptt')
 
-const scene = new OrdisAvatar(canvas, { renderPath: OrdisAvatar.resolveRenderPath() })
+const cubeAvatar = new OrdisAvatar(canvas, { renderPath: OrdisAvatar.resolveRenderPath() })
 // Character profiles (opt-in): themes the avatar and overlay chrome from outside the sealed files. No-op while off.
-const profileTheme = new ProfileTheme(scene, document.documentElement.style, new DomBadgeHost(document as unknown as BadgeDocument))
+const profileTheme = new ProfileTheme(cubeAvatar, document.documentElement.style, new DomBadgeHost(document as unknown as BadgeDocument))
+// Persona replacement forms (XDE-18): 'avatar' / 'moss-verdin' swap the cube for a 3D form on a sibling canvas.
+// Nothing is created while profiles are off or for 'ordis' / 'ship-cephalon'. `scene` is a stable facade that
+// routes setStatus / setVoiceAmp / pushVoice / resize to whichever renderer is active.
+const personaHost = createPersonaFormHost<OrdisAvatar>({
+  avatarCanvas: canvas as unknown as AvatarCanvasLike,
+  createCanvas: () => document.createElement('canvas') as unknown as CanvasLike,
+  createCube: (c) => new OrdisAvatar(c as unknown as HTMLCanvasElement, { renderPath: OrdisAvatar.resolveRenderPath() }),
+  createForm: (kind, c, w, h) => {
+    const opts = { width: w, height: h, autoResize: false }
+    const el = c as unknown as HTMLCanvasElement
+    return kind === 'avatar' ? new AvatarPersonaForm(el, opts) : new MossVerdinForm(el, opts)
+  },
+  initialCube: cubeAvatar,
+  onCubeChanged: (c) => profileTheme.setAvatar(c)
+})
+const scene = personaHost.facade
 let captionsEnabled = true
 let spoken = ''
 let audioCtx: AudioContext | null = null
@@ -44,6 +71,9 @@ const playback = new RendererPlayback<AudioBuffer, AudioBufferSourceNode>()
 let cephalonGraph: CephalonGraph | null = null
 let cephalonOn = true
 let cephalonIntensity = 0.5
+// Per-persona playback (XDE-18): mode per queued buffer; empty for today's payloads.
+const personaModes = new WeakMap<AudioBuffer, PersonaPlaybackMode>()
+let activePersonaClip: ActivePersonaClip | null = null
 
 function audioContext(): AudioContext {
   if (!audioCtx) audioCtx = new AudioContext()
@@ -58,6 +88,12 @@ function graphFor(ac: AudioContext): CephalonGraph {
 
 function stopRendererPlayback(): void {
   playback.stop()
+  const active = activePersonaClip
+  if (active) {
+    // Persona clip: playback.stop() cleared the queue; fade out over the persona's fadeMs (20 ms), then stop.
+    activePersonaClip = null
+    fadeOutAndStopPersonaClip(audioContext(), active, active.persona?.fadeMs ?? 20)
+  }
 }
 
 function pumpPlayback(): void {
@@ -75,6 +111,24 @@ function pumpPlayback(): void {
   const src = ac.createBufferSource()
   src.buffer = next
   playback.current = src
+  const personaMode = personaModes.get(next)
+  if (personaMode && personaMode.kind !== 'default') {
+    const clip = startPersonaClip(ac, {
+      buffer: next,
+      mode: personaMode,
+      onEnded: () => {
+        if (activePersonaClip === clip) activePersonaClip = null
+        if (playback.current === src) playback.current = null
+        playback.playing = false
+        pumpPlayback()
+      }
+    })
+    activePersonaClip = clip
+    playback.current = null
+    // playback.current stays null so the unchanged playback.stop() never hard-stops a persona clip.
+    scene.pushVoice(next.getChannelData(0), next.sampleRate)
+    return
+  }
   if (cephalonOn && cephalonIntensity > 0) {
     graphFor(ac).attach(src)
   } else {
@@ -111,7 +165,12 @@ async function resumePlayback(): Promise<void> {
   if (ac.state === 'running' && !playback.playing && playback.queue.length > 0) pumpPlayback()
 }
 
-function enqueueVoice(sampleRate: number, pcm: Uint8Array, speakers = false): void {
+function enqueueVoice(
+  sampleRate: number,
+  pcm: Uint8Array,
+  speakers = false,
+  personaMode: PersonaPlaybackMode = { kind: 'default' }
+): void {
   if (pcm.byteLength < 2 || sampleRate < 1) return
   const samples = pcm16leToFloat32(pcm)
   if (samples.length === 0) return
@@ -126,6 +185,7 @@ function enqueueVoice(sampleRate: number, pcm: Uint8Array, speakers = false): vo
   const ac = audioContext()
   const buf = ac.createBuffer(1, samples.length, sampleRate)
   buf.getChannelData(0).set(samples)
+  if (personaMode.kind !== 'default') personaModes.set(buf, personaMode)
   playback.queue.push(buf)
   void resumePlayback()
 }
@@ -170,7 +230,9 @@ function applyHarborCue(settings: PublicSettings): void {
   ptt.setEnabled(settings.voiceInReleased && settings.voiceInEnabled)
   cephalonOn = cephalonEffectActive(settings.cephalonVoiceEnabled, settings.cephalonVoiceIntensity)
   cephalonIntensity = settings.cephalonVoiceIntensity
-  profileTheme.apply(activeCharacterProfileFor(settings.characterProfilesEnabled, settings.characterProfile))
+  const activeProfile = activeCharacterProfileFor(settings.characterProfilesEnabled, settings.characterProfile)
+  personaHost.setProfile(activeProfile)
+  profileTheme.apply(activeProfile)
   if (audioCtx && cephalonGraph) {
     cephalonGraph.apply(characterVoiceParams(cephalonGraphParams(cephalonIntensity), profileTheme.profile))
   }
@@ -304,14 +366,18 @@ window.ordis.onChunk((chunk) => {
     spoken += chunk.value
     setCaption(spoken)
     scene.setStatus('speaking')
+    personaHost.noteChunk('token')
   } else if (chunk.type === 'done') {
     spoken = chunk.value
     setCaption(spoken)
+    personaHost.noteChunk('done')
   } else if (chunk.type === 'error') {
     setCaption(chunk.value)
+    personaHost.noteChunk('error')
   } else if (chunk.type === 'status' && !pendingConfirm) {
     // Tool status line (e.g. "tool run: list_timers"): caption only, never part of `spoken`.
     setCaption(chunk.value)
+    personaHost.noteChunk('status')
   }
 })
 window.ordis.onStatus((status) => {
@@ -327,7 +393,12 @@ window.ordis.onInteractive((next) => {
 })
 window.ordis.onVoice((payload) => {
   const pcm = payload.pcm instanceof Uint8Array ? payload.pcm : new Uint8Array(payload.pcm)
-  enqueueVoice(payload.sampleRate, pcm, Boolean(payload.speakers))
+  enqueueVoice(
+    payload.sampleRate,
+    pcm,
+    Boolean(payload.speakers),
+    personaPlaybackModeFor(payload as { persona?: unknown; personaEngine?: unknown }, PERSONA_VOICE_PROFILES)
+  )
 })
 window.ordis.onVoiceStop(() => {
   stopRendererPlayback()

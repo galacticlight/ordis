@@ -27,14 +27,26 @@ export interface VizControllerDeps {
   persona: () => VizPersona
   /** Overlay window bounds, so the helper can place its window beside it. */
   besideBounds?: () => VizRect | null
+  /** Optional fixed render quality passed as `--quality` (unset = helper/page default). */
+  quality?: () => VizHelperQuality | null
   log?: (message: string) => void
   coalescer?: Partial<Omit<CoalescerOptions, 'write'>>
   newKey?: () => Buffer
 }
 
-export function helperArgs(html: string, beside: VizRect | null): string[] {
+/** Render quality tiers the helper accepts for `--quality` (page: ?quality=high|mid|low). */
+export const VIZ_HELPER_QUALITIES = ['high', 'mid', 'low'] as const
+export type VizHelperQuality = (typeof VIZ_HELPER_QUALITIES)[number]
+
+/**
+ * `--html <file> [--beside x,y,w,h] [--quality high|mid|low]`. The page path is passed as a plain file path: the
+ * helper builds its URL with URL(fileURLWithPath:), so a `?query` inside `html` would become part of the file name
+ * (XDE-17 QA F7). Quality goes through `--quality`, which the helper appends as a URL query itself.
+ */
+export function helperArgs(html: string, beside: VizRect | null, quality?: VizHelperQuality | null): string[] {
   const args = ['--html', html]
   if (beside) args.push('--beside', [beside.x, beside.y, beside.width, beside.height].map((n) => Math.round(n)).join(','))
+  if (quality && (VIZ_HELPER_QUALITIES as readonly string[]).includes(quality)) args.push('--quality', quality)
   return args
 }
 
@@ -66,7 +78,7 @@ export class VizController {
       return
     }
     this.lastReason = null
-    const helper = this.deps.spawnHelper(where.command, helperArgs(where.html, this.deps.besideBounds?.() ?? null))
+    const helper = this.deps.spawnHelper(where.command, helperArgs(where.html, this.deps.besideBounds?.() ?? null, this.deps.quality?.() ?? null))
     const redactor = createRedactor((this.deps.newKey ?? (() => randomBytes(32)))())
     const coalescer = new Coalescer({ ...this.deps.coalescer, write: (line) => helper.write(line) })
     helper.onDrain(() => coalescer.resume())
@@ -104,7 +116,7 @@ export class VizController {
     if (helper) await helper.close(graceMs)
   }
 
-  /** App quit: same as stop. stdin.end() happens synchronously, so the helper sees EOF even if main exits first. */
+  /** App quit: same as stop. Resolves after the helper exited (EOF, SIGTERM or SIGKILL escalation inside close()). */
   shutdown(graceMs?: number): Promise<void> {
     return this.stop(graceMs)
   }
