@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { AppSettings, ChatMessage, PublicSettings } from '../shared/types'
 import { DEFAULT_MEMORY, DEFAULT_SETTINGS, OVERLAY_REASONING_EFFORT, type OperatorMemory } from '../shared/types'
-import { canonicalReply, composeMessages, greeting, LiveCaptionGuard, newMessage, offlineReply, streamText } from '../shared/personality/engine'
+import { BLANK_REPLY_LINE, canonicalReply, composeMessages, greeting, isBlankReply, LiveCaptionGuard, newMessage, offlineReply, streamText } from '../shared/personality/engine'
 import { loadPersonalityPack } from '../shared/personality/pack'
 import { guardOutgoing } from '../shared/personality/traps'
 import {
@@ -29,7 +29,8 @@ import { runAgentTurn } from '../shared/agent/turn'
 import type { ToolRunRecord } from '../shared/agent/executor'
 import { turnUsedLocalFiles } from '../shared/llm/localOnly'
 import { checkApiBaseUrl } from '../shared/llm/apiBaseUrl'
-import { createAuditLog, type AuditLog } from './auditLog'
+import { createAuditLog, toolRecordSink, type AuditLog } from './auditLog'
+import { resolveApiBaseUrlPatch } from './settingsPatch'
 import {
   clearHistory,
   loadHistory,
@@ -770,18 +771,7 @@ async function runChat(text: string): Promise<void> {
           speakLiveDelta(live.text, prefix, chunker, speech)
         },
         onToolStatus: (line) => sendOverlay('ordis:chunk', { type: 'status', value: line }),
-        onRecord: (record) => {
-          toolRecords.push(record)
-          audit.record({
-            kind: 'tool',
-            name: record.name,
-            effect: record.effect,
-            decision: record.decision,
-            ok: record.ok,
-            ms: record.ms,
-            tier
-          })
-        }
+        onRecord: toolRecordSink(audit, toolRecords, () => tier)
       })
     } else {
       for await (const event of streamWithFallback({ ...chainConfig, messages })) {
@@ -806,6 +796,8 @@ async function runChat(text: string): Promise<void> {
       speakLiveDelta(live.text, prefix, chunker, speech)
       speakLiveEnd(chunker, speech)
       full = live.text
+      // A live reply that is empty (for example only a dropped tool_call block) is never stored or shown as nothing.
+      if (isBlankReply(full)) speakCanned(BLANK_REPLY_LINE)
     }
   } catch (error) {
     if (abort.signal.aborted) return
@@ -851,15 +843,8 @@ function registerIpc(): void {
   ipcMain.handle('settings:save', (e, patch: Partial<PublicSettings> & { apiKey?: string; clearApiKey?: boolean }) => {
     if (!allowed('settings:save', e)) throw new IpcSenderRejected('settings:save')
     const next: AppSettings = { ...settings }
-    if (typeof patch.apiBaseUrl === 'string') {
-      // Empty means "use the default"; anything else must pass the Harbor base URL check (the key is sent there).
-      const check = checkApiBaseUrl(patch.apiBaseUrl.trim() || DEFAULT_SETTINGS.apiBaseUrl)
-      if (!check.ok) {
-        audit.record({ kind: 'settings-rejected', field: 'apiBaseUrl', reason: check.reason })
-        throw new Error(`Harbor base URL refused: ${check.reason}.`)
-      }
-      next.apiBaseUrl = check.url
-    }
+    // Empty means "use the default"; anything else must pass the Harbor base URL check (the key is sent there).
+    next.apiBaseUrl = resolveApiBaseUrlPatch(patch.apiBaseUrl, next.apiBaseUrl, DEFAULT_SETTINGS.apiBaseUrl, audit)
     if (typeof patch.model === 'string') next.model = patch.model.trim()
     if (typeof patch.temperature === 'number') next.temperature = patch.temperature
     Object.assign(next, normalizeLocalSettings(patch, next))

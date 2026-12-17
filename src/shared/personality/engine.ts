@@ -1,6 +1,7 @@
 import { markLocalOnly } from '../llm/localOnly'
 import type { ChatMessage, OperatorMemory, StreamChunk } from '../types'
 import { tokenizeForStream } from '../llm/tokenize'
+import { ToolMarkupFilter } from '../llm/toolMarkup'
 import {
   isAbandonRequest,
   isFaultPerformanceRequest,
@@ -113,6 +114,13 @@ export function offlineReply(operatorText: string, config: EngineConfig): string
   )
 }
 
+/** Spoken and captioned when a live model reply ends up empty (for example it was only a dropped tool_call block). */
+export const BLANK_REPLY_LINE = 'Operator, that came back blank. Ask me again.'
+
+export function isBlankReply(text: string): boolean {
+  return text.trim().length === 0
+}
+
 export function shouldUseOffline(config: EngineConfig): boolean {
   return !looksLikeApiConfigured(config.apiKey, config.apiBaseUrl)
 }
@@ -174,11 +182,16 @@ function nextSentence(text: string, forceRest: boolean): { sentence: string; res
   return null
 }
 
-/** Emits overlay tokens at sentence boundaries after a trap check, so captions animate live without a flash. */
+/**
+ * Emits overlay tokens at sentence boundaries after a trap check, so captions animate live without a flash.
+ * Raw `<tool_call>...</tool_call>` markup is dropped before the trap check (see toolMarkup.ts), so it never reaches
+ * a caption, the speech chunker or the stored reply, on the plain chat path as well as the agent path.
+ */
 export class LiveCaptionGuard {
   private pending = ''
   private spoken = ''
   private closed = false
+  private readonly markup = new ToolMarkupFilter()
 
   get text(): string {
     return this.spoken
@@ -188,11 +201,12 @@ export class LiveCaptionGuard {
     if (this.closed) {
       return []
     }
-    this.pending += token
+    this.pending += this.markup.push(token)
     return this.release(false)
   }
 
   finish(): StreamChunk[] {
+    if (!this.closed) this.pending += this.markup.flush()
     const chunks = this.closed ? [] : this.release(true)
     this.closed = true
     chunks.push({ type: 'done', value: this.spoken })

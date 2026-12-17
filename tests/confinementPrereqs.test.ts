@@ -56,7 +56,9 @@ describe('prereq 1: confirm prompt shows the full action and target', () => {
     expect(out.startsWith('DELETE-')).toBe(true)
     expect(out.endsWith('-/Users/op/secret-target.txt')).toBe(true)
     const hidden = Number(/\[(\d+) characters hidden\]/.exec(out)?.[1])
-    expect(hidden).toBe(huge.length - MAX_CONFIRM_SUMMARY)
+    // The count is exact: everything that is not shown (the marker is not part of the text).
+    const marker = / … \[\d+ characters hidden\] … /.exec(out)![0]
+    expect(hidden).toBe(huge.length - (out.length - marker.length))
   })
 
   it('attack: bidi override / zero-width / control characters are shown as visible markers, not rendered', () => {
@@ -126,7 +128,16 @@ describe('prereq 2: sender checks on the 9 previously unchecked IPC channels', (
     expect(isAllowedSender('not:a-channel', ev(overlay.webContents), windows)).toBe(false)
   })
 
-  it('isTrustedEvent: a throwing senderFrame getter is refused; fakes without senderFrame use identity only', () => {
+  it('an inherited Object.prototype name is an unknown channel: false, never a throw (PR #20 QA N-1)', () => {
+    const overlay = win()
+    const windows = { overlay, settings: win() }
+    for (const channel of ['__proto__', 'constructor', 'toString', 'hasOwnProperty', 'valueOf']) {
+      expect(() => isAllowedSender(channel, ev(overlay.webContents), windows), channel).not.toThrow()
+      expect(isAllowedSender(channel, ev(overlay.webContents), windows), channel).toBe(false)
+    }
+  })
+
+  it('isTrustedEvent: a throwing senderFrame getter is refused; a missing senderFrame is refused (fail closed)', () => {
     const w = win()
     const throwing = {
       sender: w.webContents,
@@ -135,7 +146,10 @@ describe('prereq 2: sender checks on the 9 previously unchecked IPC channels', (
       }
     }
     expect(isTrustedEvent(throwing, w)).toBe(false)
-    expect(isTrustedEvent(ev(w.webContents, undefined), w)).toBe(true)
+    expect(isTrustedEvent(ev(w.webContents, { parent: null }), w)).toBe(true)
+    // Fail closed (PR #20 QA N-2): an event with no senderFrame property at all is refused.
+    expect(isTrustedEvent({ sender: w.webContents }, w)).toBe(false)
+    expect(isTrustedEvent({ sender: w.webContents, senderFrame: undefined }, w)).toBe(false)
   })
 
   for (const channel of NINE) {
@@ -217,12 +231,10 @@ describe('prereq 4: Harbor apiBaseUrl validation', () => {
     expect(tier.skipped[0].reason.startsWith(HARBOR_BASE_URL_REFUSED)).toBe(true)
   })
 
-  it('index.ts: settings:save validates before assigning, and settings:test refuses before health()', () => {
+  it('index.ts: settings:save routes apiBaseUrl through resolveApiBaseUrlPatch (behaviour: settingsPatch tests below), and settings:test refuses before health()', () => {
     const save = handlerBody('settings:save')
     expect(save).not.toContain('next.apiBaseUrl = patch.apiBaseUrl')
-    expect(save.indexOf('checkApiBaseUrl(')).toBeGreaterThan(-1)
-    expect(save.indexOf('checkApiBaseUrl(')).toBeLessThan(save.indexOf('next.apiBaseUrl = check.url'))
-    expect(save).toContain("kind: 'settings-rejected'")
+    expect(save).toContain('next.apiBaseUrl = resolveApiBaseUrlPatch(patch.apiBaseUrl, next.apiBaseUrl, DEFAULT_SETTINGS.apiBaseUrl, audit)')
     const test = handlerBody('settings:test')
     expect(test.indexOf('checkApiBaseUrl(')).toBeGreaterThan(-1)
     expect(test.indexOf('checkApiBaseUrl(')).toBeLessThan(test.indexOf('health('))
@@ -293,13 +305,10 @@ describe('prereq 5: durable audit log wired to onRecord', () => {
     expect((JSON.parse(line) as { reason: string }).reason.length).toBeLessThanOrEqual(201)
   })
 
-  it('index.ts: runAgentTurn gets onRecord, which writes a tool event without args or content; log created before IPC', () => {
+  it('index.ts: runAgentTurn gets onRecord = toolRecordSink(audit, ...) (behaviour: toolRecordSink tests); log created before IPC', () => {
     const start = main.indexOf('await runAgentTurn(')
     const call = main.slice(start, main.indexOf('} else {', start))
-    expect(call).toContain('onRecord: (record) =>')
-    expect(call).toContain("kind: 'tool'")
-    const onRecord = call.slice(call.indexOf('onRecord:'))
-    expect(onRecord).not.toMatch(/\bargs\b|\.content\b|summary/)
+    expect(call).toContain('onRecord: toolRecordSink(audit, toolRecords, () => tier)')
     const ready = main.indexOf("audit = createAuditLog({ file: join(app.getPath('userData'), 'audit.jsonl')")
     expect(ready).toBeGreaterThan(-1)
     expect(ready).toBeLessThan(main.indexOf('    registerIpc()'))
@@ -435,6 +444,7 @@ describe('prereq 6: file-derived replies stay out of Harbor history', () => {
 
   it('index.ts: the reply is stored localOnly when a file tool ran this turn', () => {
     expect(main).toContain('if (turnUsedLocalFiles(toolRecords, FILE_TOOL_NAMES)) reply.localOnly = true')
-    expect(main).toContain('toolRecords.push(record)')
+    // toolRecords is filled by toolRecordSink (tested in toolRecordSink: records every run).
+    expect(main).toContain('toolRecordSink(audit, toolRecords, () => tier)')
   })
 })

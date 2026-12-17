@@ -21,12 +21,13 @@ export interface SenderEvent {
 
 /**
  * `isSenderWindow` plus a frame check: the message must come from the window's top-level frame. A sub-frame
- * (an iframe that somehow got loaded) or a gone frame (null) is refused. Events without a `senderFrame`
- * property (unit-test fakes) are judged on the WebContents identity alone.
+ * (an iframe that somehow got loaded) or a gone frame (null) is refused. An event with no `senderFrame`
+ * property at all is refused too (fail closed; PR #20 QA N-2): Electron declares the property on every IpcMainEvent and
+ * IpcMainInvokeEvent, so only a hand-made fake lacks it, and fakes must now pass `senderFrame: { parent: null }`.
  */
 export function isTrustedEvent(event: SenderEvent, win: SenderWindow | null | undefined): boolean {
   if (!isSenderWindow(event.sender, win)) return false
-  if (!('senderFrame' in event)) return true
+  if (!('senderFrame' in event)) return false
   try {
     const frame = event.senderFrame
     return Boolean(frame) && frame!.parent === null
@@ -61,8 +62,9 @@ export type OrdisWindows = Partial<Record<OrdisWindowRole, SenderWindow | null |
 
 /** True when the event comes from the top-level frame of a window the channel's policy allows. Unknown channel = false. */
 export function isAllowedSender(channel: string, event: SenderEvent, windows: OrdisWindows): boolean {
-  const roles: readonly OrdisWindowRole[] | undefined = (IPC_SENDER_POLICY as Record<string, readonly OrdisWindowRole[]>)[channel]
-  if (!roles) return false
+  // Own keys only: 'constructor', 'toString' or '__proto__' must be an unknown channel, not an inherited function.
+  if (!Object.prototype.hasOwnProperty.call(IPC_SENDER_POLICY, channel)) return false
+  const roles = (IPC_SENDER_POLICY as Record<string, readonly OrdisWindowRole[]>)[channel]
   return roles.some((role) => isTrustedEvent(event, windows[role]))
 }
 
