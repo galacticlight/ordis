@@ -23,7 +23,7 @@ import { HARBOR_UNLINKED, streamWithFallback, type ChainEvent, type ProviderTier
 import { normalizeLocalSettings, probeLocal, resolveLocalBaseUrl } from '../shared/llm/localEndpoint'
 import { createConfirmBroker } from '../shared/agent/confirmBroker'
 import { CONFIRM_TIMEOUT_MS } from '../shared/agent/confirmUi'
-import { createFileTools, FILE_TOOL_NAMES } from './fileTools'
+import { createFileTools, FILE_TOOL_NAMES, setFileReferenceObserver } from './fileTools'
 import { MAX_ROOTS, rejectRoot } from './fileSandbox'
 import { buildToolRegistry, selectChatMode } from '../shared/agent/toolset'
 import { runAgentTurn } from '../shared/agent/turn'
@@ -89,6 +89,12 @@ import { createVoiceIn } from './voice/voiceIn'
 import { createSileroVad, findSileroModel } from './voice/sileroVad'
 import { createWhisperStt, findWhisperCli, findWhisperModel } from './voice/whisperCpp'
 import { parseVoiceInWhisperModel } from '../shared/voice/whisperModels'
+import { VizTap } from './viz/vizTap'
+import { VizController } from './viz/controller'
+import { resolveVizHelper } from './viz/helperPath'
+import { spawnVizHelper } from './viz/helperProcess'
+import { applyVizSettings, parseVizEnabled, resolveVizPatch } from '../shared/viz/settings'
+import { vizPersonaFor } from '../shared/viz/persona'
 
 let overlay: BrowserWindow | null = null
 let settingsWin: BrowserWindow | null = null
@@ -98,6 +104,11 @@ let memory: OperatorMemory = { ...DEFAULT_MEMORY, likes: [], dislikes: [], notes
 let history: ChatMessage[] = []
 /** Security audit log (userData/audit.jsonl, 0600). A no-op until app ready; never throws. */
 let audit: AuditLog = { record: () => undefined }
+// Neural context visualizer (XDE-17, opt-in): the tap has no listener and nothing is spawned while vizEnabled is off.
+const vizTap = new VizTap()
+let viz: VizController | null = null
+// File references reach the tap only while it has a listener (fileRef returns at once otherwise).
+setFileReferenceObserver((realPath, tool) => vizTap.fileRef(realPath, tool))
 let pendingProposals: MemoryProposal[] = []
 let pendingForget: PendingForgetConfirm | undefined
 let pendingTaskCancel: PendingTaskCancel | undefined
@@ -719,7 +730,7 @@ async function runChat(text: string): Promise<void> {
   // Tool runs this turn: audited, and used to keep a file-derived reply out of Harbor's history (S6).
   const toolRecords: ToolRunRecord[] = []
   try {
-    const messages = composeMessages(memory, history.slice(0, -1), trimmed)
+    const messages = composeMessages(memory, history.slice(0, -1), trimmed, vizTap.active ? (r) => vizTap.retrieval(r) : undefined)
     const live = new LiveCaptionGuard()
     const prefix = { value: '' }
     const chunker = new SpeechChunker()
@@ -743,6 +754,7 @@ async function runChat(text: string): Promise<void> {
       signal: abort.signal
     }
     const onChainEvent = (event: Extract<ChainEvent, { type: 'tier' | 'firstToken' }>): void => {
+      vizTap.chain(event)
       if (event.type === 'tier') {
         tier = event.tier
         harborFault = event.skipped.find((skip) => skip.tier === 'harbor' && skip.reason !== HARBOR_UNLINKED)?.reason ?? null
@@ -768,11 +780,12 @@ async function runChat(text: string): Promise<void> {
         confirm: ({ toolName, summary }) => confirmBroker.request(toolName, summary, CONFIRM_TIMEOUT_MS),
         onChainEvent,
         onText: (text) => {
+          vizTap.token()
           for (const chunk of live.push(text)) sendOverlay('ordis:chunk', chunk)
           speakLiveDelta(live.text, prefix, chunker, speech)
         },
         onToolStatus: (line) => sendOverlay('ordis:chunk', { type: 'status', value: line }),
-        onRecord: toolRecordSink(audit, toolRecords, () => tier)
+        onRecord: toolRecordSink(audit, toolRecords, () => tier, (record) => vizTap.tool(record))
       })
     } else {
       for await (const event of streamWithFallback({ ...chainConfig, messages })) {
@@ -781,6 +794,7 @@ async function runChat(text: string): Promise<void> {
           continue
         }
         if (event.type !== 'token') continue // tool_calls belong to an injected tools stream, not the plain caption path
+        vizTap.token()
         for (const chunk of live.push(event.value)) sendOverlay('ordis:chunk', chunk)
         speakLiveDelta(live.text, prefix, chunker, speech)
       }
@@ -813,6 +827,27 @@ async function runChat(text: string): Promise<void> {
   persist()
   sendOverlay('ordis:status', 'idle')
   if (freshProposals.length > 0) captionAndSpeak(proposalPrompt(freshProposals))
+}
+
+function currentVizPersona(): ReturnType<typeof vizPersonaFor> {
+  return vizPersonaFor(activeCharacterProfileFor(settings.characterProfilesEnabled, settings.characterProfile))
+}
+
+function createViz(): VizController {
+  return new VizController({
+    tap: vizTap,
+    resolveHelper: () =>
+      resolveVizHelper({
+        env: process.env,
+        platform: process.platform,
+        resourcesPath: typeof process.resourcesPath === 'string' ? process.resourcesPath : undefined,
+        appPath: app.getAppPath(),
+        exists: (p) => existsSync(p)
+      }),
+    spawnHelper: (command, args) => spawnVizHelper(command, args),
+    persona: currentVizPersona,
+    besideBounds: () => (overlay && !overlay.isDestroyed() ? overlay.getBounds() : null)
+  })
 }
 
 function trayIcon(): NativeImage {
@@ -860,6 +895,8 @@ function registerIpc(): void {
     // Character profiles (opt-in, off by default): only non-default values are stored.
     const profilePatch = resolveCharacterProfilePatch(patch, next)
     applyCharacterProfileSettings(next, profilePatch.enabled, profilePatch.profile)
+    // Neural context visualizer (opt-in, off by default): only the non-default value is stored.
+    applyVizSettings(next, resolveVizPatch(patch, next))
     // G6 release gate: stays false while VOICE_IN_RELEASED is false (src/shared/voice/policy.ts).
     next.voiceInEnabled = effectiveVoiceIn(typeof patch.voiceInEnabled === 'boolean' ? patch.voiceInEnabled : next.voiceInEnabled)
     if (patch.voiceInWhisperModel !== undefined) {
@@ -884,6 +921,8 @@ function registerIpc(): void {
     setInteractive(interactive)
     if (!settings.voiceOutEnabled) cancelSpeech()
     setActiveCharacterProfile(activeCharacterProfileFor(settings.characterProfilesEnabled, settings.characterProfile))
+    vizTap.persona(currentVizPersona())
+    viz?.setEnabled(parseVizEnabled(settings.vizEnabled))
     sendOverlay('ordis:settings', toPublicSettings(settings))
     sendOverlay('ordis:captions', settings.captionsEnabled)
     return toPublicSettings(settings)
@@ -1043,6 +1082,8 @@ if (!gotLock) {
     registerIpc()
     Menu.setApplicationMenu(null)
     overlay = createOverlay()
+    viz = createViz()
+    viz.setEnabled(parseVizEnabled(settings.vizEnabled))
     startCursorPoll()
     settingsWin = createSettings()
     tray = new Tray(trayIcon())
@@ -1068,6 +1109,8 @@ if (!gotLock) {
   })
 
   app.on('before-quit', () => {
+    // Ends the helper's stdin now (it exits on EOF); bounded SIGTERM fallback inside.
+    void viz?.shutdown()
     confirmBroker.denyAll()
     stopCursorPoll()
     habitatClock.stop()
@@ -1078,5 +1121,8 @@ if (!gotLock) {
     }
   })
   app.on('window-all-closed', () => app.quit())
-  app.on('will-quit', () => globalShortcut.unregisterAll())
+  app.on('will-quit', () => {
+    globalShortcut.unregisterAll()
+    void viz?.shutdown()
+  })
 }

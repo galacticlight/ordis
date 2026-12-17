@@ -52,10 +52,23 @@ export function toolAuditEvent(record: ToolRunRecord, tier: string | null): Extr
 }
 
 /** `onRecord` for runAgentTurn: keeps the run for the turn's bookkeeping and appends its audit event (PR #20 QA L-5). */
-export function toolRecordSink(audit: AuditLog, records: ToolRunRecord[], tier: () => string | null): (record: ToolRunRecord) => void {
+export function toolRecordSink(
+  audit: AuditLog,
+  records: ToolRunRecord[],
+  tier: () => string | null,
+  /** Optional observer (the context visualizer tap); runs after the audit line, and its errors never reach the audit. */
+  observe?: (record: ToolRunRecord) => void
+): (record: ToolRunRecord) => void {
   return (record) => {
     records.push(record)
     audit.record(toolAuditEvent(record, tier()))
+    if (observe) {
+      try {
+        observe(record)
+      } catch {
+        // an observer failure must never break the agent loop or the audit trail
+      }
+    }
   }
 }
 

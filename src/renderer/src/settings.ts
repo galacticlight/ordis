@@ -21,6 +21,7 @@ const cephalonVoiceEnabled = document.getElementById('cephalonVoiceEnabled') as 
 const cephalonVoiceIntensity = document.getElementById('cephalonVoiceIntensity') as HTMLInputElement
 const characterProfilesEnabled = document.getElementById('characterProfilesEnabled') as HTMLInputElement
 const characterProfile = document.getElementById('characterProfile') as HTMLSelectElement
+const vizEnabled = document.getElementById('vizEnabled') as HTMLInputElement
 // Same badge as the overlay, top-right of the Settings window; none while profiles are off.
 const profileBadge = new DomBadgeHost(document as unknown as BadgeDocument, { top: '10px', right: '12px' })
 const rootsList = document.getElementById('roots') as HTMLDivElement
@@ -161,6 +162,7 @@ async function load(): Promise<void> {
   characterProfilesEnabled.checked = profileUi.checked
   characterProfile.value = profileUi.value
   characterProfile.disabled = profileUi.pickerDisabled
+  vizEnabled.checked = s.vizEnabled === true
   syncBadge(profileBadge, activeCharacterProfileFor(s.characterProfilesEnabled, s.characterProfile))
   renderRoots(s)
   // G6: the push-to-talk controls only appear once the Operator releases voice-in.
@@ -185,6 +187,7 @@ saveBtn.addEventListener('click', async () => {
     agentToolsEnabled: agentToolsEnabled.checked,
     characterProfilesEnabled: characterProfilesEnabled.checked,
     characterProfile: parseCharacterProfile(characterProfile.value),
+    vizEnabled: vizEnabled.checked,
     voiceInEnabled: voiceInEnabled.checked,
     voiceInWhisperModel: voiceInWhisperModel.value as VoiceInWhisperModel
   }

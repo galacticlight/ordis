@@ -26,6 +26,16 @@ export interface EngineConfig {
   random?: () => number
 }
 
+/**
+ * Read-only observation of which memory items a prompt carried (ids + scores, never text). Optional: the
+ * visualizer (XDE-17) passes it only while vizEnabled is on; the returned block is identical either way.
+ */
+export interface MemoryRetrievalObservation {
+  mode: 'ranked' | 'all'
+  total: number
+  items: Array<{ id: string; score: number }>
+}
+
 /** Above this many memory items, the prompt carries only the top-k retrieved items. */
 export const MEMORY_INJECT_K = 5
 
@@ -35,10 +45,20 @@ export const MEMORY_INJECT_K = 5
  * with newer memories moved ahead of ones they supersede (rankMemories).
  * BM25 is pure in-process code; the embedder stays off here (see docs/memory-v2.md).
  */
-export function formatMemoryBlock(memory: OperatorMemory, query?: string): string {
+export function formatMemoryBlock(
+  memory: OperatorMemory,
+  query?: string,
+  onRetrieved?: (retrieval: MemoryRetrievalObservation) => void
+): string {
   const items = itemsFromMemory(memory)
-  if (query === undefined || items.length <= MEMORY_INJECT_K) return formatAllMemory(memory)
+  if (query === undefined || items.length <= MEMORY_INJECT_K) {
+    if (query !== undefined && onRetrieved) {
+      onRetrieved({ mode: 'all', total: items.length, items: items.map((i) => ({ id: i.id, score: 1 })) })
+    }
+    return formatAllMemory(memory)
+  }
   const top = rankMemories(query, items, MEMORY_INJECT_K)
+  onRetrieved?.({ mode: 'ranked', total: items.length, items: top.map((t) => ({ id: t.item.id, score: t.score })) })
   const lines: string[] = [
     `Preferred address: ${memory.addressAs}`,
     `Operator true name (rarely use): ${memory.operatorName}`
@@ -78,9 +98,10 @@ export function formatAllMemory(memory: OperatorMemory): string {
 export function composeMessages(
   memory: OperatorMemory,
   history: readonly ChatMessage[],
-  latest: string
+  latest: string,
+  onRetrieved?: (retrieval: MemoryRetrievalObservation) => void
 ): { role: 'system' | 'user' | 'assistant'; content: string }[] {
-  const system = buildSystemPrompt(formatMemoryBlock(memory, latest))
+  const system = buildSystemPrompt(formatMemoryBlock(memory, latest, onRetrieved))
   const messages: { role: 'system' | 'user' | 'assistant'; content: string }[] = [
     { role: 'system', content: system }
   ]
