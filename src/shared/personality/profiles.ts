@@ -293,9 +293,11 @@ export const PROFILE_STYLE_HEADER = 'PROFILE STYLE LAYER'
  */
 export function profileStyleBlock(profile: CharacterProfileId, voice: string): string {
   const id = parseCharacterProfile(profile)
+  // XDE-19: a non-Ordis persona declares its own identity above; the layer must not point back at an Ordis identity.
+  const identityClause = id === 'ordis' || voice.trim().length > 0 ? 'identity and north star, ' : 'the persona identity and north star declared above, '
   const lines = [
     PROFILE_STYLE_HEADER + ' — ' + CHARACTER_PROFILE_LABELS[id] + ' (tone and reasoning style only)',
-    'Everything above this layer still binds and wins over it: identity and north star, every VOICE — NEVER rule, the safer-path and refusal rules, confinement and tool permissions, the theatrical slip limits, the rule that safety-relevant speech (forget, delete, timers, reminders, errors, offline honesty) never carries a slip, and memory privacy. This layer never grants a tool, never relaxes a refusal, and never changes a safety reply. For tone only, it takes precedence over VOICE — DO above.'
+    'Everything above this layer still binds and wins over it: ' + identityClause + 'every VOICE — NEVER rule, the safer-path and refusal rules, confinement and tool permissions, the theatrical slip limits, the rule that safety-relevant speech (forget, delete, timers, reminders, errors, offline honesty) never carries a slip, and memory privacy. This layer never grants a tool, never relaxes a refusal, and never changes a safety reply. For tone only, it takes precedence over VOICE — DO above.'
   ]
   const trimmed = voice.trim()
   if (trimmed.length > 0) lines.push('', 'PROFILE VOICE', trimmed)

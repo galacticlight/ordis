@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { AppSettings, ChatMessage, PublicSettings } from '../shared/types'
 import { DEFAULT_MEMORY, DEFAULT_SETTINGS, OVERLAY_REASONING_EFFORT, type OperatorMemory } from '../shared/types'
-import { BLANK_REPLY_LINE, canonicalReply, composeMessages, greeting, isBlankReply, LiveCaptionGuard, newMessage, offlineReply, streamText } from '../shared/personality/engine'
+import { BLANK_REPLY_LINE, canonicalReply, composeMessages, greeting, tagReplyPersona, isBlankReply, LiveCaptionGuard, newMessage, offlineReply, streamText } from '../shared/personality/engine'
 import { loadPersonalityPack, setActiveCharacterProfile } from '../shared/personality/pack'
 import { activeCharacterProfileFor, applyCharacterProfileSettings, resolveCharacterProfilePatch } from '../shared/personality/profiles'
 import { TRAY_PERSONA_MENU_LABEL, applyTrayPersonaChoice, trayPersonaItems, trayPersonaSelection, type TrayPersonaChoice } from './trayPersona'
@@ -678,7 +678,7 @@ async function runChat(text: string): Promise<void> {
     sendOverlay('ordis:status', 'speaking')
     for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
     speak(full, speech)
-    history.push(newMessage('ordis', full))
+    history.push(tagReplyPersona(newMessage('ordis', full)))
     history = capHistory(history)
     persist()
     sendOverlay('ordis:status', 'idle')
@@ -697,7 +697,7 @@ async function runChat(text: string): Promise<void> {
       sendOverlay('ordis:status', 'speaking')
       for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
       speak(full, speech)
-      history.push(newMessage('ordis', full))
+      history.push(tagReplyPersona(newMessage('ordis', full)))
       history = capHistory(history)
       persist()
       sendOverlay('ordis:status', 'idle')
@@ -725,7 +725,7 @@ async function runChat(text: string): Promise<void> {
       sendOverlay('ordis:status', 'speaking')
       for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
       speak(full, speech)
-      history.push(newMessage('ordis', full))
+      history.push(tagReplyPersona(newMessage('ordis', full)))
       history = capHistory(history)
       persist()
       sendOverlay('ordis:status', 'idle')
@@ -746,7 +746,7 @@ async function runChat(text: string): Promise<void> {
     sendOverlay('ordis:status', 'speaking')
     for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
     speak(full, speech)
-    history.push(newMessage('ordis', full))
+    history.push(tagReplyPersona(newMessage('ordis', full)))
     history = capHistory(history)
     persist()
     sendOverlay('ordis:status', 'idle')
@@ -760,7 +760,7 @@ async function runChat(text: string): Promise<void> {
     sendOverlay('ordis:status', 'speaking')
     for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
     speak(full, speech)
-    history.push(newMessage('ordis', full))
+    history.push(tagReplyPersona(newMessage('ordis', full)))
     history = capHistory(history)
     persist()
     sendOverlay('ordis:status', 'idle')
@@ -794,7 +794,7 @@ async function runChat(text: string): Promise<void> {
     sendOverlay('ordis:status', 'speaking')
     for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
     speak(full, speech)
-    if (!habitat.clearHistory) history.push(newMessage('ordis', full))
+    if (!habitat.clearHistory) history.push(tagReplyPersona(newMessage('ordis', full)))
     history = capHistory(history)
     persist()
     sendOverlay('ordis:status', 'idle')
@@ -905,7 +905,7 @@ async function runChat(text: string): Promise<void> {
     const message = error instanceof LlmError ? error.message : error instanceof Error ? error.message : 'Vocalizer fault'
     speakCanned(`Operator, the live link failed (${message}). ${offlineReply(trimmed, config)}`)
   }
-  const reply = newMessage('ordis', full)
+  const reply = tagReplyPersona(newMessage('ordis', full))
   // A reply produced after a shared-file tool ran may paraphrase file contents: replay it to the local tier only.
   if (turnUsedLocalFiles(toolRecords, FILE_TOOL_NAMES)) reply.localOnly = true
   history.push(reply)

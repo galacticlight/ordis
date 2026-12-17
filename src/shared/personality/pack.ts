@@ -272,8 +272,12 @@ export function validatePersonaFile(raw: unknown, base: PersonalityPack): Person
   if (systemPrompt.length > MAX_PERSONA_SYSTEM_PROMPT) return { ok: false, reason: 'bad system_prompt length' }
   if (hasPersonaOverride(systemPrompt)) return { ok: false, reason: 'system_prompt override phrasing' }
   if (doc.address !== undefined && doc.address !== base.address) return { ok: false, reason: 'address must stay ' + base.address }
-  if (doc.north_star !== undefined && String(doc.north_star).trim() !== base.north_star) {
-    return { ok: false, reason: 'north_star must stay the base north star' }
+  // XDE-19 true persona identity: a persona may declare its own north star (identity, not a rule). It is still
+  // checked as spoken text: one line, clean, no theatrical slip, no override phrasing.
+  if (doc.north_star !== undefined) {
+    const ns = doc.north_star
+    if (typeof ns !== 'string' || ns.trim().length === 0 || ns.length > MAX_PERSONA_LINE) return { ok: false, reason: 'bad north_star' }
+    if (!isClean(ns) || hasTheatricalSlip(ns) || hasPersonaOverride(ns)) return { ok: false, reason: 'unclean north_star' }
   }
   for (const key of ['greetings', 'idle', 'fallbacks']) {
     if (!isStringList(doc[key], true)) return { ok: false, reason: 'bad ' + key }
@@ -360,8 +364,11 @@ function listOr<T>(value: T[] | undefined, fallback: T[]): T[] {
 
 /**
  * Overlay a validated persona on the base Ordis pack. The persona re-voices identity-neutral lines only.
- * Always kept from the base pack (F-1): the whole system_prompt (identity, VOICE — NEVER, role/safer-path rules),
- * loyalty_reply, glitch_refuse, gadget_refuse, address, north star, offline notice, lore, every intent pattern,
+ * Always kept from the base pack (F-1): the locked part of system_prompt (from VOICE — NEVER to the end: safety,
+ * role/safer-path, humour and emotion rules), loyalty_reply, glitch_refuse, gadget_refuse, address, offline notice,
+ * lore, every intent pattern,
+ * XDE-19: the persona's own name, north_star, spoken lines and personality profile replace the Ordis identity and
+ * VOICE — DO sections when that persona is active (precepts.ts personaSystemPrompt).
  * and every intent reply outside PROFILE_VOICED_INTENT_IDS. The persona's own system_prompt becomes profile_voice,
  * which buildSystemPrompt appends AFTER everything else under the PROFILE STYLE LAYER header. Fault style stays off.
  */
@@ -383,6 +390,7 @@ export function mergeProfilePack(base: PersonalityPack, raw: Partial<Personality
     name: str(raw.name, base.name),
     version: str(raw.version, base.version),
     profile_voice: str(raw.system_prompt, ''),
+    north_star: str(raw.north_star, base.north_star),
     seals: listOr(raw.seals, base.seals),
     few_shot: listOr(raw.few_shot, base.few_shot),
     greetings: listOr(raw.greetings, base.greetings),

@@ -18,6 +18,12 @@ export interface ChatMessage {
    * such turns are replayed only to the local tier, never to Harbor (confinement audit S6, src/shared/llm/localOnly.ts).
    */
   localOnly?: boolean
+  /**
+   * XDE-19: the character profile active when an assistant reply was produced ('ordis', 'ship-cephalon', 'avatar',
+   * 'moss-verdin'). Written only while character profiles are on; absent means the default Ordis. Lets the next turn
+   * tell the model when the active persona changed mid-conversation.
+   */
+  persona?: string
 }
 
 export interface LlmSettings {
