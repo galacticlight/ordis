@@ -11,3 +11,6 @@ coverage
 .vscode
 *.AppImage
 vendor/voice
+# XDE-17 viz helper: rebuildable outputs (npm run viz:build / swift build)
+native/OrdisVizHelper/.build/
+native/OrdisVizHelper/Resources/ordis-viz.html

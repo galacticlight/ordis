@@ -23,6 +23,7 @@ function toMessage(raw: unknown): ChatMessage | null {
   const id = typeof rec.id === 'string' && rec.id ? rec.id : `restored-${createdAt}`
   const msg: ChatMessage = { id, role: rec.role as ChatMessage['role'], content: rec.content, createdAt }
   if (rec.localOnly === true) msg.localOnly = true
+  if (typeof rec.persona === 'string' && /^[a-z-]{1,32}$/.test(rec.persona)) msg.persona = rec.persona
   return msg
 }
 

@@ -5,8 +5,10 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { AppSettings, ChatMessage, PublicSettings } from '../shared/types'
 import { DEFAULT_MEMORY, DEFAULT_SETTINGS, OVERLAY_REASONING_EFFORT, type OperatorMemory } from '../shared/types'
-import { BLANK_REPLY_LINE, canonicalReply, composeMessages, greeting, isBlankReply, LiveCaptionGuard, newMessage, offlineReply, streamText } from '../shared/personality/engine'
-import { loadPersonalityPack } from '../shared/personality/pack'
+import { BLANK_REPLY_LINE, canonicalReply, composeMessages, greeting, tagReplyPersona, isBlankReply, LiveCaptionGuard, newMessage, offlineReply, streamText } from '../shared/personality/engine'
+import { loadPersonalityPack, setActiveCharacterProfile } from '../shared/personality/pack'
+import { activeCharacterProfileFor, applyCharacterProfileSettings, resolveCharacterProfilePatch } from '../shared/personality/profiles'
+import { TRAY_PERSONA_MENU_LABEL, applyTrayPersonaChoice, trayPersonaItems, trayPersonaSelection, type TrayPersonaChoice } from './trayPersona'
 import { guardOutgoing } from '../shared/personality/traps'
 import {
   addProposals,
@@ -22,7 +24,7 @@ import { HARBOR_UNLINKED, streamWithFallback, type ChainEvent, type ProviderTier
 import { normalizeLocalSettings, probeLocal, resolveLocalBaseUrl } from '../shared/llm/localEndpoint'
 import { createConfirmBroker } from '../shared/agent/confirmBroker'
 import { CONFIRM_TIMEOUT_MS } from '../shared/agent/confirmUi'
-import { createFileTools, FILE_TOOL_NAMES } from './fileTools'
+import { createFileTools, FILE_TOOL_NAMES, setFileReferenceObserver } from './fileTools'
 import { MAX_ROOTS, rejectRoot } from './fileSandbox'
 import { buildToolRegistry, selectChatMode } from '../shared/agent/toolset'
 import { runAgentTurn } from '../shared/agent/turn'
@@ -62,10 +64,20 @@ import {
   cancelSpeechAndRenderer,
   overlaySpeakersFlag,
   routePlayback,
+  speechGateDecision,
   startRendererTimedPlayback,
   VOICE_STOP_CHANNEL,
-  VoiceStopper
+  VoiceStopper,
+  personaClipDurationMs,
+  personaClipNeedsRenderer,
+  personaClipUsesCephalon,
+  personaTagForClip,
+  personaVoicePayload,
+  startRendererTimedPlaybackFor,
+  tagPersonaClip,
+  type PersonaClipTag
 } from './speechRouting'
+import { personaVoiceFor } from '../shared/audio/personaVoice'
 import { handleForgetConfirmTurn, type PendingForgetConfirm } from '../shared/memory/operatorMemory'
 import {
   createTaskClock,
@@ -88,6 +100,14 @@ import { createVoiceIn } from './voice/voiceIn'
 import { createSileroVad, findSileroModel } from './voice/sileroVad'
 import { createWhisperStt, findWhisperCli, findWhisperModel } from './voice/whisperCpp'
 import { parseVoiceInWhisperModel } from '../shared/voice/whisperModels'
+import { VizTap } from './viz/vizTap'
+import { VizController } from './viz/controller'
+import { resolveVizHelper } from './viz/helperPath'
+import { spawnVizHelper } from './viz/helperProcess'
+import { applyVizSettings, parseVizEnabled, resolveVizPatch } from '../shared/viz/settings'
+import { vizPersonaFor } from '../shared/viz/persona'
+import { classifyCitations } from './viz/citations'
+import { itemsFromMemory } from '../shared/memory/retrieval'
 
 let overlay: BrowserWindow | null = null
 let settingsWin: BrowserWindow | null = null
@@ -97,6 +117,15 @@ let memory: OperatorMemory = { ...DEFAULT_MEMORY, likes: [], dislikes: [], notes
 let history: ChatMessage[] = []
 /** Security audit log (userData/audit.jsonl, 0600). A no-op until app ready; never throws. */
 let audit: AuditLog = { record: () => undefined }
+// Neural context visualizer (XDE-17, opt-in): the tap has no listener and nothing is spawned while vizEnabled is off.
+const vizTap = new VizTap()
+let viz: VizController | null = null
+/** Hard cap on how long quit waits for the viz helper to exit. */
+const VIZ_QUIT_CAP_MS = 2000
+/** EOF grace used on quit (toggle-off keeps the 1500 ms default). */
+const VIZ_QUIT_GRACE_MS = 300
+// File references reach the tap only while it has a listener (fileRef returns at once otherwise).
+setFileReferenceObserver((realPath, tool) => vizTap.fileRef(realPath, tool))
 let pendingProposals: MemoryProposal[] = []
 let pendingForget: PendingForgetConfirm | undefined
 let pendingTaskCancel: PendingTaskCancel | undefined
@@ -242,6 +271,52 @@ function sendOverlay(channel: string, payload: unknown): void {
   if (overlay && !overlay.isDestroyed()) overlay.webContents.send(channel, payload)
 }
 
+function sendSettingsWindow(channel: string, payload: unknown): void {
+  if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send(channel, payload)
+}
+
+/** Tray menu with the Persona submenu (XDE-19); rebuilt whenever the persona changes so the radio stays in sync. */
+function refreshTrayMenu(): void {
+  if (!tray || tray.isDestroyed()) return
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: 'Interact', click: () => setInteractive(true) },
+      { label: 'Settings…', click: () => openSettings() },
+      { label: TRAY_PERSONA_MENU_LABEL, submenu: trayPersonaItems(trayPersonaSelection(settings), pickTrayPersona) },
+      { type: 'separator' },
+      { label: 'Quit Ordis', click: () => app.quit() }
+    ])
+  )
+}
+
+/**
+ * Tray persona pick: same storage rule and the same live effects as settings:save (pack, prompt style layer, voice,
+ * overlay form + theme, context-viz accent), no restart. Settings, if open, follows along on 'ordis:settings'.
+ */
+function pickTrayPersona(choice: TrayPersonaChoice): void {
+  const previous = settings
+  const next: AppSettings = { ...settings }
+  if (!applyTrayPersonaChoice(next, choice)) {
+    refreshTrayMenu()
+    return
+  }
+  try {
+    settings = next
+    saveSettings(settings)
+  } catch (error) {
+    settings = previous
+    console.error('Ordis: persona switch not stored:', error instanceof Error ? error.message : error)
+    refreshTrayMenu()
+    return
+  }
+  setActiveCharacterProfile(activeCharacterProfileFor(settings.characterProfilesEnabled, settings.characterProfile))
+  vizTap.persona(currentVizPersona())
+  const pub = toPublicSettings(settings)
+  sendOverlay('ordis:settings', pub)
+  sendSettingsWindow('ordis:settings', pub)
+  refreshTrayMenu()
+}
+
 function loadPage(win: BrowserWindow, page: 'index' | 'settings'): void {
   const file = pathToFileURL(join(__dirname, `../renderer/${page}.html`)).toString()
   void win.loadURL(overlayPageUrl(page, process.env.ELECTRON_RENDERER_URL, file, resolveMercuryFlag()))
@@ -356,15 +431,15 @@ function persist(): void {
 }
 
 function speechGateOpen(): boolean {
-  if (!interactive) {
-    console.error('Ordis playback missed: overlay is click-through')
-    return false
-  }
   if (!canSpeak(voiceGate) || !settings.voiceOutEnabled || !ttsAvailable()) {
     if (!canSpeak(voiceGate)) console.error('Ordis playback missed: voice gated')
     return false
   }
-  return true
+  return speechGateDecision({
+    voiceUnlocked: canSpeak(voiceGate),
+    voiceOutEnabled: settings.voiceOutEnabled,
+    ttsAvailable: ttsAvailable()
+  }).allowed
 }
 
 /**
@@ -380,17 +455,35 @@ function voiceEffectOn(): boolean {
 const sendVoiceStop = (): void => sendOverlay(VOICE_STOP_CHANNEL, true)
 const voiceStopper = new VoiceStopper({ effectOn: voiceEffectOn, sendStop: sendVoiceStop })
 
+/** Persona voice for speech: null while character profiles are off or for ordis / ship-cephalon (today's path). */
+function activeSpeechPersona(): ReturnType<typeof personaVoiceFor> {
+  return personaVoiceFor(activeCharacterProfileFor(settings.characterProfilesEnabled, settings.characterProfile))
+}
+
 const speechQueue = new SpeechQueue({
   synth: async (sentence) => {
-    const clip = await enqueueSynthesize(sentence)
+    const persona = activeSpeechPersona()
+    if (!persona) {
+      const clip = await enqueueSynthesize(sentence)
+      if (!clip) return null
+      return applyVoiceEffect(clip, sentence, voiceEffectOn(), settings.cephalonVoiceIntensity)
+    }
+    // Persona captured here, when the job enters the tts queue.
+    const clip = await enqueueSynthesize(sentence, persona)
     if (!clip) return null
-    return applyVoiceEffect(clip, sentence, voiceEffectOn(), settings.cephalonVoiceIntensity)
+    const tag: PersonaClipTag = { persona, engine: clip.engine ?? 'kokoro' }
+    const out = personaClipUsesCephalon(tag)
+      ? applyVoiceEffect(clip, sentence, voiceEffectOn(), settings.cephalonVoiceIntensity)
+      : { sampleRate: clip.sampleRate, pcm: clip.pcm }
+    tagPersonaClip(out, tag)
+    return out
   },
   cancelSynth: cancelTtsQueue,
   play: (clip) => {
-    if (!interactive) {
-      console.error('Ordis playback missed: overlay is click-through')
-      return { done: Promise.resolve(), stop: () => undefined }
+    const personaTag = personaTagForClip(clip)
+    if (personaClipNeedsRenderer(personaTag)) {
+      // Avatar (detune/DSP) and Moss Verdin (raw) play in the renderer Web Audio path: afplay cannot detune or fade.
+      return startRendererTimedPlaybackFor(clip, { sendStop: sendVoiceStop, durationMs: personaClipDurationMs(clip, personaTag) })
     }
     return routePlayback(clip, {
       effectOn: voiceEffectOn(),
@@ -400,15 +493,18 @@ const speechQueue = new SpeechQueue({
     })
   },
   onPlay: ({ pcm, started }) => {
-    if (!interactive) return
-    const rendererSpeakers = voiceEffectOn()
+    const personaTag = personaTagForClip(pcm)
+    const personaRenderer = personaClipNeedsRenderer(personaTag)
+    const rendererSpeakers = voiceEffectOn() || personaRenderer
     if (!started && !rendererSpeakers) console.error('Ordis playback missed: native player unavailable')
     else voiceIn.noteAudioStarted()
     const bytes = Buffer.from(pcm.pcm.buffer, pcm.pcm.byteOffset, pcm.pcm.byteLength)
     // speakers:true means main already started afplay; the overlay must not double-play.
-    const speakers = overlaySpeakersFlag(started, rendererSpeakers)
+    const speakers = personaRenderer ? false : overlaySpeakersFlag(started, rendererSpeakers)
     voiceStopper.noteClip(speakers)
-    sendOverlay('ordis:voice', { sampleRate: pcm.sampleRate, pcm: bytes, speakers })
+    const personaFields = personaVoicePayload(personaTag)
+    if (personaFields) sendOverlay('ordis:voice', { sampleRate: pcm.sampleRate, pcm: bytes, speakers, ...personaFields })
+    else sendOverlay('ordis:voice', { sampleRate: pcm.sampleRate, pcm: bytes, speakers })
   },
   onSkip: (_text, reason) => {
     if (reason === 'synth-failed') console.error('Ordis playback missed: synthesizer returned empty')
@@ -445,14 +541,7 @@ function enqueueSentence(sentence: string, speech?: ReplySpeech): void {
 
 function speak(text: string, speech?: ReplySpeech): void {
   if (speech && !speech.stream.active) return
-  if (!interactive) {
-    console.error('Ordis playback missed: overlay is click-through')
-    return
-  }
-  if (!canSpeak(voiceGate) || !settings.voiceOutEnabled || !ttsAvailable()) {
-    if (!canSpeak(voiceGate)) console.error('Ordis playback missed: voice gated')
-    return
-  }
+  if (!speechGateOpen()) return
   const trimmed = text.trim()
   if (!trimmed) {
     sendOverlay('ordis:status', 'idle')
@@ -580,7 +669,7 @@ async function runChat(text: string): Promise<void> {
     sendOverlay('ordis:status', 'speaking')
     for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
     speak(full, speech)
-    history.push(newMessage('ordis', full))
+    history.push(tagReplyPersona(newMessage('ordis', full)))
     history = capHistory(history)
     persist()
     sendOverlay('ordis:status', 'idle')
@@ -599,7 +688,7 @@ async function runChat(text: string): Promise<void> {
       sendOverlay('ordis:status', 'speaking')
       for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
       speak(full, speech)
-      history.push(newMessage('ordis', full))
+      history.push(tagReplyPersona(newMessage('ordis', full)))
       history = capHistory(history)
       persist()
       sendOverlay('ordis:status', 'idle')
@@ -627,7 +716,7 @@ async function runChat(text: string): Promise<void> {
       sendOverlay('ordis:status', 'speaking')
       for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
       speak(full, speech)
-      history.push(newMessage('ordis', full))
+      history.push(tagReplyPersona(newMessage('ordis', full)))
       history = capHistory(history)
       persist()
       sendOverlay('ordis:status', 'idle')
@@ -648,7 +737,7 @@ async function runChat(text: string): Promise<void> {
     sendOverlay('ordis:status', 'speaking')
     for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
     speak(full, speech)
-    history.push(newMessage('ordis', full))
+    history.push(tagReplyPersona(newMessage('ordis', full)))
     history = capHistory(history)
     persist()
     sendOverlay('ordis:status', 'idle')
@@ -662,7 +751,7 @@ async function runChat(text: string): Promise<void> {
     sendOverlay('ordis:status', 'speaking')
     for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
     speak(full, speech)
-    history.push(newMessage('ordis', full))
+    history.push(tagReplyPersona(newMessage('ordis', full)))
     history = capHistory(history)
     persist()
     sendOverlay('ordis:status', 'idle')
@@ -696,7 +785,7 @@ async function runChat(text: string): Promise<void> {
     sendOverlay('ordis:status', 'speaking')
     for (const chunk of streamText(full)) sendOverlay('ordis:chunk', chunk)
     speak(full, speech)
-    if (!habitat.clearHistory) history.push(newMessage('ordis', full))
+    if (!habitat.clearHistory) history.push(tagReplyPersona(newMessage('ordis', full)))
     history = capHistory(history)
     persist()
     sendOverlay('ordis:status', 'idle')
@@ -717,8 +806,12 @@ async function runChat(text: string): Promise<void> {
   }
   // Tool runs this turn: audited, and used to keep a file-derived reply out of Harbor's history (S6).
   const toolRecords: ToolRunRecord[] = []
+  // Citation rails (OATE-11): null unless the visualizer is on, so vizEnabled=false does no extra work.
+  const citeTurn = vizTap.beginCitationTurn()
+  let citeTier: string | null = null
+  let citeFailed = false
   try {
-    const messages = composeMessages(memory, history.slice(0, -1), trimmed)
+    const messages = composeMessages(memory, history.slice(0, -1), trimmed, vizTap.active ? (r) => vizTap.retrieval(r) : undefined)
     const live = new LiveCaptionGuard()
     const prefix = { value: '' }
     const chunker = new SpeechChunker()
@@ -742,8 +835,10 @@ async function runChat(text: string): Promise<void> {
       signal: abort.signal
     }
     const onChainEvent = (event: Extract<ChainEvent, { type: 'tier' | 'firstToken' }>): void => {
+      vizTap.chain(event)
       if (event.type === 'tier') {
         tier = event.tier
+        citeTier = event.tier
         harborFault = event.skipped.find((skip) => skip.tier === 'harbor' && skip.reason !== HARBOR_UNLINKED)?.reason ?? null
         if (event.tier !== 'offline') sendOverlay('ordis:status', 'speaking')
         return
@@ -767,11 +862,12 @@ async function runChat(text: string): Promise<void> {
         confirm: ({ toolName, summary }) => confirmBroker.request(toolName, summary, CONFIRM_TIMEOUT_MS),
         onChainEvent,
         onText: (text) => {
+          vizTap.token()
           for (const chunk of live.push(text)) sendOverlay('ordis:chunk', chunk)
           speakLiveDelta(live.text, prefix, chunker, speech)
         },
         onToolStatus: (line) => sendOverlay('ordis:chunk', { type: 'status', value: line }),
-        onRecord: toolRecordSink(audit, toolRecords, () => tier)
+        onRecord: toolRecordSink(audit, toolRecords, () => tier, (record) => vizTap.tool(record))
       })
     } else {
       for await (const event of streamWithFallback({ ...chainConfig, messages })) {
@@ -780,6 +876,7 @@ async function runChat(text: string): Promise<void> {
           continue
         }
         if (event.type !== 'token') continue // tool_calls belong to an injected tools stream, not the plain caption path
+        vizTap.token()
         for (const chunk of live.push(event.value)) sendOverlay('ordis:chunk', chunk)
         speakLiveDelta(live.text, prefix, chunker, speech)
       }
@@ -801,10 +898,23 @@ async function runChat(text: string): Promise<void> {
     }
   } catch (error) {
     if (abort.signal.aborted) return
+    citeFailed = true
     const message = error instanceof LlmError ? error.message : error instanceof Error ? error.message : 'Vocalizer fault'
     speakCanned(`Operator, the live link failed (${message}). ${offlineReply(trimmed, config)}`)
   }
-  const reply = newMessage('ordis', full)
+  if (citeTurn && vizTap.active && !citeFailed) {
+    // Observe only: classification never touches the reply, history or the prompt.
+    try {
+      const marks = classifyCitations(
+        { reply: full, tier: citeTier, tools: citeTurn.tools, memory: citeTurn.memory },
+        citeTurn.memory ? itemsFromMemory(memory) : []
+      )
+      for (const mark of marks) vizTap.citation(citeTurn.seq, mark)
+    } catch {
+      // a visualizer failure must never break the chat turn
+    }
+  }
+  const reply = tagReplyPersona(newMessage('ordis', full))
   // A reply produced after a shared-file tool ran may paraphrase file contents: replay it to the local tier only.
   if (turnUsedLocalFiles(toolRecords, FILE_TOOL_NAMES)) reply.localOnly = true
   history.push(reply)
@@ -812,6 +922,29 @@ async function runChat(text: string): Promise<void> {
   persist()
   sendOverlay('ordis:status', 'idle')
   if (freshProposals.length > 0) captionAndSpeak(proposalPrompt(freshProposals))
+}
+
+function currentVizPersona(): ReturnType<typeof vizPersonaFor> {
+  return vizPersonaFor(activeCharacterProfileFor(settings.characterProfilesEnabled, settings.characterProfile))
+}
+
+function createViz(): VizController {
+  return new VizController({
+    tap: vizTap,
+    resolveHelper: () =>
+      resolveVizHelper({
+        env: process.env,
+        platform: process.platform,
+        resourcesPath: typeof process.resourcesPath === 'string' ? process.resourcesPath : undefined,
+        appPath: app.getAppPath(),
+        exists: (p) => existsSync(p),
+        // ORDIS_VIZ_HELPER / ORDIS_VIZ_HTML overrides are for dev only; packaged builds ignore them (QA XDE-17 F3).
+        allowOverrides: !app.isPackaged
+      }),
+    spawnHelper: (command, args) => spawnVizHelper(command, args),
+    persona: currentVizPersona,
+    besideBounds: () => (overlay && !overlay.isDestroyed() ? overlay.getBounds() : null)
+  })
 }
 
 function trayIcon(): NativeImage {
@@ -856,6 +989,11 @@ function registerIpc(): void {
     if (typeof patch.cephalonVoiceEnabled === 'boolean') next.cephalonVoiceEnabled = patch.cephalonVoiceEnabled
     if (patch.cephalonVoiceIntensity !== undefined) next.cephalonVoiceIntensity = clampCephalonIntensity(patch.cephalonVoiceIntensity)
     if (typeof patch.agentToolsEnabled === 'boolean') next.agentToolsEnabled = patch.agentToolsEnabled
+    // Character profiles (opt-in, off by default): only non-default values are stored.
+    const profilePatch = resolveCharacterProfilePatch(patch, next)
+    applyCharacterProfileSettings(next, profilePatch.enabled, profilePatch.profile)
+    // Neural context visualizer (opt-in, off by default): only the non-default value is stored.
+    applyVizSettings(next, resolveVizPatch(patch, next))
     // G6 release gate: stays false while VOICE_IN_RELEASED is false (src/shared/voice/policy.ts).
     next.voiceInEnabled = effectiveVoiceIn(typeof patch.voiceInEnabled === 'boolean' ? patch.voiceInEnabled : next.voiceInEnabled)
     if (patch.voiceInWhisperModel !== undefined) {
@@ -879,8 +1017,12 @@ function registerIpc(): void {
     overlay?.setAlwaysOnTop(settings.alwaysOnTop, 'screen-saver')
     setInteractive(interactive)
     if (!settings.voiceOutEnabled) cancelSpeech()
+    setActiveCharacterProfile(activeCharacterProfileFor(settings.characterProfilesEnabled, settings.characterProfile))
+    vizTap.persona(currentVizPersona())
+    viz?.setEnabled(parseVizEnabled(settings.vizEnabled))
     sendOverlay('ordis:settings', toPublicSettings(settings))
     sendOverlay('ordis:captions', settings.captionsEnabled)
+    refreshTrayMenu()
     return toPublicSettings(settings)
   })
   // history:clear, proposals:* and memory:status are Settings-window controls: same sender rule as fromOverlay.
@@ -976,7 +1118,9 @@ function registerIpc(): void {
   })
   ipcMain.handle('overlay:ready', (e) => {
     if (!allowed('overlay:ready', e)) return
-    const greetingText = greeting()
+    // F-5: the greeting goes through the same output filter as every other canned line. All shipped greetings are
+    // clean (tests/characterProfiles.test.ts), so the filter returns them unchanged.
+    const greetingText = guardOutgoing(greeting())
     pendingGreeting = greetingText
     sendOverlay('ordis:greeting', greetingText)
     sendOverlay('ordis:status', 'idle')
@@ -1016,6 +1160,9 @@ function registerIpc(): void {
 }
 
 app.commandLine.appendSwitch('enable-transparent-visuals')
+// Allow renderer Web Audio (Cephalon / Avatar / Moss Verdin) to resume without a DOM click gesture
+// (e.g. hover-wake, tray/hotkey wake, due reminder, or click-through playback).
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
 
 const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) {
@@ -1024,6 +1171,8 @@ if (!gotLock) {
   void app.whenReady().then(() => {
     loadPersonalityPack(personalityDir())
     settings = loadSettings()
+    // Off (the default) is null: the unmodified ordis.v1.yaml pack and today's prompt.
+    setActiveCharacterProfile(activeCharacterProfileFor(settings.characterProfilesEnabled, settings.characterProfile))
     memory = loadMemory()
     history = loadHistory()
     pendingProposals = loadProposals()
@@ -1034,18 +1183,13 @@ if (!gotLock) {
     registerIpc()
     Menu.setApplicationMenu(null)
     overlay = createOverlay()
+    viz = createViz()
+    viz.setEnabled(parseVizEnabled(settings.vizEnabled))
     startCursorPoll()
     settingsWin = createSettings()
     tray = new Tray(trayIcon())
     tray.setToolTip('Ordis')
-    tray.setContextMenu(
-      Menu.buildFromTemplate([
-        { label: 'Interact', click: () => setInteractive(true) },
-        { label: 'Settings…', click: () => openSettings() },
-        { type: 'separator' },
-        { label: 'Quit Ordis', click: () => app.quit() }
-      ])
-    )
+    refreshTrayMenu()
     tray.on('click', () => setInteractive(!interactive))
     setInteractive(false)
     // Sleep pauses timer clocks on some platforms; re-check wall-clock due times on wake.
@@ -1058,7 +1202,28 @@ if (!gotLock) {
     }
   })
 
-  app.on('before-quit', () => {
+  // Quit waits (bounded) for the viz helper to exit: EOF, then SIGTERM, then SIGKILL (QA XDE-17 F1).
+  let vizQuitState: 'idle' | 'waiting' | 'done' = 'idle'
+  app.on('before-quit', (event) => {
+    if (viz?.running && vizQuitState !== 'done') {
+      event.preventDefault()
+      if (vizQuitState === 'idle') {
+        vizQuitState = 'waiting'
+        let cap: ReturnType<typeof setTimeout> | undefined
+        const capped = new Promise<void>((resolve) => {
+          cap = setTimeout(resolve, VIZ_QUIT_CAP_MS)
+        })
+        // Short EOF grace so SIGTERM (after 300 ms) and SIGKILL (after 300 + 1000 ms) both fit inside the cap.
+        void Promise.race([viz.shutdown(VIZ_QUIT_GRACE_MS).catch(() => undefined), capped]).finally(() => {
+          if (cap) clearTimeout(cap)
+          vizQuitState = 'done'
+          app.quit()
+        })
+      }
+      return
+    }
+    // Ends the helper's stdin if it is still around (no-op once detached).
+    void viz?.shutdown()
     confirmBroker.denyAll()
     stopCursorPoll()
     habitatClock.stop()
@@ -1069,5 +1234,9 @@ if (!gotLock) {
     }
   })
   app.on('window-all-closed', () => app.quit())
-  app.on('will-quit', () => globalShortcut.unregisterAll())
+  app.on('will-quit', () => {
+    globalShortcut.unregisterAll()
+    // Already shut down (and awaited) in before-quit when the helper was running; never start a second shutdown.
+    if (vizQuitState === 'idle') void viz?.shutdown()
+  })
 }

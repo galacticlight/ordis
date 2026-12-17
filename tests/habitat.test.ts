@@ -1381,7 +1381,7 @@ describe('forget-delete safety: "forget about the reminder to call mom" (QA F-2)
 })
 
 describe('due reminder playback gate', () => {
-  it('wakes and focuses before speak, and refuses click-through speech', () => {
+  it('wakes and focuses before speak, gates on sticky voiceGate, and allows click-through playback after unlock', () => {
     expect(playbackAllowed({ interactive: false, clickThrough: true })).toBe(false)
     expect(playbackAllowed({ interactive: true, clickThrough: false })).toBe(true)
     expect(reminderFireSteps()).toEqual(['persist', 'due', 'wake-overlay', 'focus-composer', 'speak'])
@@ -1391,10 +1391,14 @@ describe('due reminder playback gate', () => {
     const wakeAt = main.indexOf('setInteractive(true, { skipGreeting: true })')
     expect(wakeAt).toBeGreaterThan(fireAt)
     expect(speakAt).toBeGreaterThan(wakeAt)
-    expect(main).toContain('overlay is click-through')
+    // Item 5: speech is gated by sticky voiceGate (pre-wake silence), NOT by !interactive / click-through.
+    expect(main).not.toContain('overlay is click-through')
+    expect(main).toContain('speechGateDecision')
+    expect(main).toContain('autoplay-policy')
     expect(main).toContain('startOsPlayback')
-    const speak = main.match(/function speak\(text: string\): void \{[\s\S]*?\n\}/)?.[0] ?? main
-    expect(speak).toContain('if (!interactive)')
+    const speak = main.match(/function speak\([^)]*\): void \{[\s\S]*?\n\}/)?.[0] ?? ''
+    expect(speak).toContain('speechGateOpen()')
+    expect(speak).not.toContain('if (!interactive)')
     expect(main).not.toMatch(/speak\(idleChatter/)
     expect(main).not.toMatch(/\bidleChatter\s*\(/)
     const overlay = readFileSync(join(root, 'src/renderer/src/overlay.ts'), 'utf8')

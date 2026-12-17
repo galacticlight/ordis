@@ -71,3 +71,18 @@ export function modulateRadio(input: Float32Array, params: RadioParams): Float32
   }
   return out
 }
+
+/**
+ * Per-persona radio stage (XDE-18). Applies modulateRadio with the persona's radio params, or returns
+ * the input untouched when the persona has radio:false (Avatar, Moss Verdin). A null/undefined persona
+ * is today's behaviour: DEFAULT_RADIO.
+ */
+export function applyPersonaRadio(
+  samples: Float32Array,
+  sampleRate: number,
+  profile: { radio: false | Omit<RadioParams, 'sampleRate'> } | null | undefined
+): Float32Array {
+  if (profile && profile.radio === false) return samples
+  const params = profile?.radio ? profile.radio : DEFAULT_RADIO
+  return modulateRadio(samples, { sampleRate, ...params })
+}

@@ -3,6 +3,8 @@ export type { VoiceInWhisperModel } from './voice/whisperModels'
 export { DEFAULT_VOICE_IN_WHISPER_MODEL, WHISPER_MODEL_IDS } from './voice/whisperModels'
 import type { LocalBackend } from './llm/localEndpoint'
 import type { LocalProfileId } from './llm/localProfiles'
+import type { CharacterProfileSettings } from './personality/profiles'
+import type { VizSettings } from './viz/settings'
 
 export type CompanionStatus = 'idle' | 'listening' | 'thinking' | 'speaking'
 
@@ -16,6 +18,12 @@ export interface ChatMessage {
    * such turns are replayed only to the local tier, never to Harbor (confinement audit S6, src/shared/llm/localOnly.ts).
    */
   localOnly?: boolean
+  /**
+   * XDE-19: the character profile active when an assistant reply was produced ('ordis', 'ship-cephalon', 'avatar',
+   * 'moss-verdin'). Written only while character profiles are on; absent means the default Ordis. Lets the next turn
+   * tell the model when the active persona changed mid-conversation.
+   */
+  persona?: string
 }
 
 export interface LlmSettings {
@@ -34,7 +42,7 @@ export interface LlmSettings {
   localModel: string
 }
 
-export interface OverlaySettings {
+export interface OverlaySettings extends CharacterProfileSettings, VizSettings {
   alwaysOnTop: boolean
   clickThroughIdle: boolean
   captionsEnabled: boolean
@@ -157,7 +165,8 @@ export const SIGNATURE_LINE =
 
 export const NORTH_STAR = SIGNATURE_LINE
 
-export interface PublicSettings {
+/** Character profile keys (profiles.ts) are optional and present only when not at their defaults. */
+export interface PublicSettings extends CharacterProfileSettings, VizSettings {
   apiBaseUrl: string
   model: string
   temperature: number

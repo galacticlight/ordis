@@ -308,7 +308,8 @@ describe('prereq 5: durable audit log wired to onRecord', () => {
   it('index.ts: runAgentTurn gets onRecord = toolRecordSink(audit, ...) (behaviour: toolRecordSink tests); log created before IPC', () => {
     const start = main.indexOf('await runAgentTurn(')
     const call = main.slice(start, main.indexOf('} else {', start))
-    expect(call).toContain('onRecord: toolRecordSink(audit, toolRecords, () => tier)')
+    // XDE-19: the context visualizer observes records through the optional 4th argument; the audit wiring is unchanged.
+    expect(call).toMatch(/onRecord: toolRecordSink\(audit, toolRecords, \(\) => tier(?:, \(record\) => vizTap\.tool\(record\))?\)/)
     const ready = main.indexOf("audit = createAuditLog({ file: join(app.getPath('userData'), 'audit.jsonl')")
     expect(ready).toBeGreaterThan(-1)
     expect(ready).toBeLessThan(main.indexOf('    registerIpc()'))
@@ -445,6 +446,6 @@ describe('prereq 6: file-derived replies stay out of Harbor history', () => {
   it('index.ts: the reply is stored localOnly when a file tool ran this turn', () => {
     expect(main).toContain('if (turnUsedLocalFiles(toolRecords, FILE_TOOL_NAMES)) reply.localOnly = true')
     // toolRecords is filled by toolRecordSink (tested in toolRecordSink: records every run).
-    expect(main).toContain('toolRecordSink(audit, toolRecords, () => tier)')
+    expect(main).toContain('toolRecordSink(audit, toolRecords, () => tier')
   })
 })

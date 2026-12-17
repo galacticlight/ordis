@@ -15,6 +15,7 @@
     "build": "electron-vite build",
     "preview": "electron-vite preview",
     "vendor:voice": "node scripts/vendorVoiceExtras.cjs",
+    "viz:build": "node scripts/buildVizWindow.mjs",
     "package": "electron-vite build && node scripts/vendorVoiceExtras.cjs && electron-builder --dir",
     "package:linux": "electron-vite build && node scripts/vendorVoiceExtras.cjs && electron-builder --linux dir",
     "package:darwin-arm64": "electron-vite build && node scripts/vendorVoiceExtras.cjs && electron-builder --mac dir --arm64",

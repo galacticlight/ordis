@@ -7,6 +7,7 @@ import {
   type ProviderTier
 } from '../llm/chain'
 import { LlmError, streamChatEvents, type ChatEvent, type ChatTurn } from '../llm/openaiCompatible'
+import { DEFAULT_LOCAL_PROFILE, LOCAL_PROFILES, profileMaxTokens, tokenCapFromEnv } from '../llm/localProfiles'
 import type { ParsedToolCall, WireMessage } from '../llm/toolCalls'
 import { createToolExecutor, type ToolExecutor, type ToolRunRecord } from './executor'
 import { runAgentLoop, type AgentLoopResult } from './loop'
@@ -82,8 +83,15 @@ export async function runAgentTurn(options: AgentTurnOptions): Promise<AgentTurn
         local: pinned === 'harbor' ? { ...options.chain.local, enabled: false } : options.chain.local,
         harbor: pinned === 'local' ? { ...options.chain.harbor, apiKey: '' } : options.chain.harbor
       }
+      // Final tool-less round produces a spoken answer: apply the spoken-turn cap (512) unless an explicit
+      // per-turn maxTokens or ORDIS_MAX_TOKENS override was supplied. Tool rounds keep the tool cap (2048).
+      const spokenCap =
+        !useTools && chain.maxTokens === undefined && tokenCapFromEnv(process.env.ORDIS_MAX_TOKENS) === undefined
+          ? profileMaxTokens(LOCAL_PROFILES[chain.local.profile ?? DEFAULT_LOCAL_PROFILE], 'chat')
+          : undefined
       for await (const event of streamWithFallback({
         ...chain,
+        ...(spokenCap !== undefined ? { maxTokens: spokenCap } : {}),
         messages: messages as ChatTurn[], // placeholder: the injected stream below sends `messages` itself
         stream: (request) => {
           // eslint-disable-next-line @typescript-eslint/no-unused-vars

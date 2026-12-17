@@ -31,6 +31,29 @@ export interface FileToolOptions {
   limits?: Partial<FileLimits>
   /** Test hook: fixed boundary token. */
   boundary?: () => string
+  /**
+   * Read-only observer for the visualizer (XDE-17): called with the resolved real path after a sandbox check
+   * passes. Absent unless vizEnabled is on; the path is hashed in main and never leaves the process.
+   */
+  onReference?: (realPath: string, tool: (typeof FILE_TOOL_NAMES)[number]) => void
+}
+
+type ReferenceObserver = (realPath: string, tool: (typeof FILE_TOOL_NAMES)[number]) => void
+let defaultReferenceObserver: ReferenceObserver | null = null
+
+/** Process-wide observer used when a createFileTools call passes none (index.ts wires the viz tap here). */
+export function setFileReferenceObserver(observer: ReferenceObserver | null): void {
+  defaultReferenceObserver = observer
+}
+
+function observe(options: FileToolOptions, realPath: string, tool: (typeof FILE_TOOL_NAMES)[number]): void {
+  const observer = options.onReference ?? defaultReferenceObserver
+  if (!observer) return
+  try {
+    observer(realPath, tool)
+  } catch {
+    // an observer can never change a tool result
+  }
 }
 
 function newBoundary(): string {
@@ -126,6 +149,7 @@ export function createFileTools(options: FileToolOptions): ToolDefinition[] {
           return { ok: true, content: wrapUntrusted('Shared folders', 'settings', roots.map((r) => `${r.label}/`).join('\n'), boundary()) }
         }
         const target = await resolveInSandbox(roots, raw, true)
+        observe(options, target.real, 'list_dir')
         const entries = await readdir(target.real, { withFileTypes: true })
         const visible = entries.filter((e) => !isHiddenName(e.name)).sort((a, b) => a.name.localeCompare(b.name))
         const hidden = entries.length - visible.length
@@ -156,6 +180,7 @@ export function createFileTools(options: FileToolOptions): ToolDefinition[] {
     async execute(args) {
       try {
         const target = await resolveInSandbox(roots, args.path)
+        observe(options, target.real, 'read_text_file')
         const label = displayPath(roots, target.root, target.rel)
         const { buf, size } = await readHead(target.real, Math.min(L.maxReadBytes, L.maxFileBytes + 1))
         if (size > L.maxFileBytes) throw new SandboxError(`file is too large (${size} bytes; limit ${L.maxFileBytes})`)
@@ -193,6 +218,7 @@ export function createFileTools(options: FileToolOptions): ToolDefinition[] {
         const scope = typeof args.path === 'string' ? args.path.trim() : ''
         if (scope) start.push(await resolveInSandbox(roots, scope, true))
         else for (const r of roots) start.push({ root: r, real: r.real, rel: '' })
+        for (const s of start) observe(options, s.real, 'search_files')
 
         const hits: string[] = []
         let files = 0

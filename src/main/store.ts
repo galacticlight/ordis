@@ -30,6 +30,12 @@ import { normalizeTasks, type HabitatTask } from '../shared/habitat/tasks'
 import { effectiveVoiceIn, VOICE_IN_RELEASED } from '../shared/voice/policy'
 import { parseVoiceInWhisperModel } from '../shared/voice/whisperModels'
 import { clampCephalonIntensity, parseCephalonVoiceEnabled } from '../shared/audio/cephalonVoice'
+import {
+  applyCharacterProfileSettings,
+  CHARACTER_PROFILE_SETTING_KEYS,
+  publicCharacterProfileSettings
+} from '../shared/personality/profiles'
+import { applyVizSettings, publicVizSettings, VIZ_SETTING_KEYS } from '../shared/viz/settings'
 import type { ChatMessage } from '../shared/types'
 
 function dir(): string {
@@ -98,6 +104,10 @@ export function loadSettings(): AppSettings {
       const disk = JSON.parse(readFileSync(settingsFile(), "utf8")) as Record<string, unknown>
       delete disk.apiKey
       const allowed = new Set(Object.keys(DEFAULT_SETTINGS).filter((k) => k !== "apiKey"))
+      // Opt-in character profile keys are not in DEFAULT_SETTINGS (absent = off), so allow them explicitly.
+      for (const k of CHARACTER_PROFILE_SETTING_KEYS) allowed.add(k)
+      // Same for the opt-in visualizer switch (XDE-17).
+      for (const k of VIZ_SETTING_KEYS) allowed.add(k)
       const patch: Record<string, unknown> = {}
       for (const [k, v] of Object.entries(disk)) {
         if (allowed.has(k)) patch[k] = v
@@ -126,6 +136,8 @@ export function loadSettings(): AppSettings {
   base.cephalonVoiceEnabled = parseCephalonVoiceEnabled(base.cephalonVoiceEnabled)
   base.cephalonVoiceIntensity = clampCephalonIntensity(base.cephalonVoiceIntensity)
   base.setupNoticeShown = base.setupNoticeShown === true
+  applyCharacterProfileSettings(base, base.characterProfilesEnabled, base.characterProfile)
+  applyVizSettings(base, base.vizEnabled)
   base.agentFileRoots = normalizeRoots(base.agentFileRoots, [app.getPath('userData')])
   // The xAI key is sent to this URL: a stored or env value that fails validation is never used.
   const baseUrl = sanitizeApiBaseUrl(base.apiBaseUrl, DEFAULT_SETTINGS.apiBaseUrl)
@@ -175,7 +187,11 @@ export function toPublicSettings(settings: AppSettings): PublicSettings {
     voiceInReleased: VOICE_IN_RELEASED,
     hasApiKey: settings.apiKey.trim().length > 0,
     agentToolsEnabled: settings.agentToolsEnabled === true,
-    agentFileRoots: [...settings.agentFileRoots]
+    agentFileRoots: [...settings.agentFileRoots],
+    // Empty while the character profile setting is at its defaults, so default output is unchanged.
+    ...publicCharacterProfileSettings(settings),
+    // Empty while the visualizer is off (the default).
+    ...publicVizSettings(settings)
   }
 }
 

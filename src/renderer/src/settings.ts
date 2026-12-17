@@ -2,6 +2,8 @@ import './settings.css'
 import { harborLinkCue } from '../../shared/harborCue'
 import { HARBOR_API_BASE_URL, HARBOR_MODEL, type PublicSettings } from '../../shared/types'
 import { WHISPER_MODEL_IDS, WHISPER_MODEL_INFO, type VoiceInWhisperModel } from '../../shared/voice/whisperModels'
+import { activeCharacterProfileFor, parseCharacterProfile, profileControlsState } from '../../shared/personality/profiles'
+import { DomBadgeHost, syncBadge, type BadgeDocument } from './profileBadge'
 
 const OPENAI_API_BASE_URL = 'https://api.openai.com/v1'
 const OPENAI_MODEL = 'gpt-4o-mini'
@@ -17,6 +19,11 @@ const agentToolsEnabled = document.getElementById('agentToolsEnabled') as HTMLIn
 const voiceOutEnabled = document.getElementById('voiceOutEnabled') as HTMLInputElement
 const cephalonVoiceEnabled = document.getElementById('cephalonVoiceEnabled') as HTMLInputElement
 const cephalonVoiceIntensity = document.getElementById('cephalonVoiceIntensity') as HTMLInputElement
+const characterProfilesEnabled = document.getElementById('characterProfilesEnabled') as HTMLInputElement
+const characterProfile = document.getElementById('characterProfile') as HTMLSelectElement
+const vizEnabled = document.getElementById('vizEnabled') as HTMLInputElement
+// Same badge as the overlay, top-right of the Settings window; none while profiles are off.
+const profileBadge = new DomBadgeHost(document as unknown as BadgeDocument, { top: '10px', right: '12px' })
 const rootsList = document.getElementById('roots') as HTMLDivElement
 const addRootBtn = document.getElementById('addRoot') as HTMLButtonElement
 const voiceInSection = document.getElementById('voiceInSection') as HTMLDivElement
@@ -129,6 +136,36 @@ function applyPreset(id: string): void {
 }
 
 preset.addEventListener('change', () => applyPreset(preset.value))
+function syncProfileControls(s: PublicSettings): void {
+  const profileUi = profileControlsState(s)
+  characterProfilesEnabled.checked = profileUi.checked
+  characterProfile.value = profileUi.value
+  characterProfile.disabled = profileUi.pickerDisabled
+  syncBadge(profileBadge, activeCharacterProfileFor(s.characterProfilesEnabled, s.characterProfile))
+}
+
+/** XDE-19: a persona pick applies at once (no Save, no restart); only the two profile keys are sent. */
+async function applyProfileNow(): Promise<void> {
+  try {
+    const saved = await window.ordis.saveSettings({
+      characterProfilesEnabled: characterProfilesEnabled.checked,
+      characterProfile: parseCharacterProfile(characterProfile.value)
+    })
+    syncProfileControls(saved)
+  } catch (error) {
+    note.textContent = error instanceof Error ? error.message : String(error)
+  }
+}
+
+characterProfilesEnabled.addEventListener('change', () => {
+  characterProfile.disabled = profileControlsState({ characterProfilesEnabled: characterProfilesEnabled.checked }).pickerDisabled
+  void applyProfileNow()
+})
+characterProfile.addEventListener('change', () => {
+  void applyProfileNow()
+})
+// The tray Persona submenu switches too; keep these controls in step with whatever main stored.
+window.ordis.onSettings((s) => syncProfileControls(s))
 apiBaseUrl.addEventListener('input', () => {
   preset.value = detectPreset(apiBaseUrl.value.trim(), model.value.trim())
 })
@@ -148,6 +185,8 @@ async function load(): Promise<void> {
   cephalonVoiceEnabled.checked = s.cephalonVoiceEnabled
   cephalonVoiceIntensity.value = String(Math.round(s.cephalonVoiceIntensity * 100))
   agentToolsEnabled.checked = s.agentToolsEnabled
+  syncProfileControls(s)
+  vizEnabled.checked = s.vizEnabled === true
   renderRoots(s)
   // G6: the push-to-talk controls only appear once the Operator releases voice-in.
   voiceInSection.hidden = !s.voiceInReleased
@@ -169,6 +208,9 @@ saveBtn.addEventListener('click', async () => {
     cephalonVoiceEnabled: cephalonVoiceEnabled.checked,
     cephalonVoiceIntensity: Number(cephalonVoiceIntensity.value) / 100,
     agentToolsEnabled: agentToolsEnabled.checked,
+    characterProfilesEnabled: characterProfilesEnabled.checked,
+    characterProfile: parseCharacterProfile(characterProfile.value),
+    vizEnabled: vizEnabled.checked,
     voiceInEnabled: voiceInEnabled.checked,
     voiceInWhisperModel: voiceInWhisperModel.value as VoiceInWhisperModel
   }
@@ -178,6 +220,7 @@ saveBtn.addEventListener('click', async () => {
   }
   try {
     const saved = await window.ordis.saveSettings(patch)
+    syncBadge(profileBadge, activeCharacterProfileFor(saved.characterProfilesEnabled, saved.characterProfile))
     apiKey.value = ''
     keyStatus.textContent = describeKey(saved)
     syncClearControl(saved)
