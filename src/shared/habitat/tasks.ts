@@ -100,20 +100,49 @@ export type TaskClockIo = {
 }
 
 const DURATION_RE = /(\d+)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?)\b/i
+/** "2 and a half hours" — fractional hour with leading digit. */
+const NUM_AND_HALF_HOURS_RE = /\b(\d+)\s+and\s+a\s+half\s+hours?\b/i
+/** "an hour and a half", "one hour and a half" — 90 minutes. */
+const HOUR_AND_HALF_RE = /\b(?:an?|one)\s+hour\s+and\s+a\s+half\b/i
+/** "a quarter of an hour", "quarter of an hour", "a quarter hour" — 15 minutes. */
+const QUARTER_HOUR_RE = /\b(?:a\s+)?quarter(?:\s+of)?\s+an?\s+hour\b|\b(?:a\s+)?quarter\s+hour\b/i
+/** "half an hour", "a half hour", "half of an hour" — 30 minutes. */
+const HALF_HOUR_RE = /\b(?:a\s+)?half(?:\s+of)?\s+an?\s+hour\b|\b(?:a\s+)?half\s+hour\b/i
 /** "an hour", "a minute", "one hour" — no leading digit. */
 const WORD_DURATION_RE = /\b(an?|one)\s+(seconds?|secs?|minutes?|mins?|hours?|hrs?)\b/i
+/** "a couple of minutes", "a couple hours" — 2 units. */
+const COUPLE_DURATION_RE = /\ba\s+couple(?:\s+of)?\s+(seconds?|secs?|minutes?|mins?|hours?|hrs?)\b/i
 const CLOCK_RE = /\bat\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i
+/**
+ * Imperative paraphrase openers for a schedule (Item 8a): "ping me", "nudge me", "wake me up", "set an alarm".
+ * Anchored at the start (after an optional "hey Ordis," / "could you" / "please") so narrative text such as
+ * "my kids wake me up at 6am" or "the alarm went off at 7am" is never scheduled. Still needs a duration or clock.
+ */
+const PARAPHRASE_SCHEDULE_RE =
+  /^(?:(?:hey\s+)?ordis[,\s]+)?(?:(?:could|can|would|will)\s+you\s+)?(?:please\s+)?(?:(?:ping|nudge|buzz|alert)\s+me|wake\s+me(?:\s+up)?|set\s+(?:an?\s+)?alarm)\b/i
 
-function matchDuration(text: string): { amount: number; unit: string; index: number; length: number } | null {
-  const numeric = DURATION_RE.exec(text)
-  if (numeric) {
-    return { amount: Number(numeric[1]), unit: numeric[2] ?? '', index: numeric.index, length: numeric[0].length }
+function isParaphraseSchedule(text: string): boolean {
+  return PARAPHRASE_SCHEDULE_RE.test(foldApostrophes(text).trim())
+}
+
+type DurationMatch = { amount: number; unit: string; index: number; length: number }
+
+/** Earliest duration phrase in the text (ties: the longest), so "an hour and a half" beats "an hour". */
+function matchDuration(text: string): DurationMatch | null {
+  const found: DurationMatch[] = []
+  const add = (m: RegExpExecArray | null, amount: (m: RegExpExecArray) => number, unit: (m: RegExpExecArray) => string): void => {
+    if (m) found.push({ amount: amount(m), unit: unit(m), index: m.index, length: m[0].length })
   }
-  const word = WORD_DURATION_RE.exec(text)
-  if (word) {
-    return { amount: 1, unit: word[2] ?? '', index: word.index, length: word[0].length }
-  }
-  return null
+  add(NUM_AND_HALF_HOURS_RE.exec(text), (m) => Number(m[1]) * 60 + 30, () => 'minutes')
+  add(HOUR_AND_HALF_RE.exec(text), () => 90, () => 'minutes')
+  add(QUARTER_HOUR_RE.exec(text), () => 15, () => 'minutes')
+  add(HALF_HOUR_RE.exec(text), () => 30, () => 'minutes')
+  add(DURATION_RE.exec(text), (m) => Number(m[1]), (m) => m[2] ?? '')
+  add(WORD_DURATION_RE.exec(text), () => 1, (m) => m[2] ?? '')
+  add(COUPLE_DURATION_RE.exec(text), () => 2, (m) => m[1] ?? '')
+  if (found.length === 0) return null
+  found.sort((a, b) => a.index - b.index || b.length - a.length)
+  return found[0] ?? null
 }
 
 function clean(value: string | undefined): string {
@@ -208,6 +237,18 @@ export function nextClockDue(
     due = zonedWallToEpoch(tomorrow.year, tomorrow.month, tomorrow.day, hour24, minute, timeZone)
   }
   return due
+}
+
+export function tomorrowClockDue(
+  hour24: number,
+  minute: number,
+  now: number,
+  timeZone = HABITAT_TZ
+): number {
+  const parts = zonedParts(now, timeZone)
+  const nextNoon = zonedWallToEpoch(parts.year, parts.month, parts.day, 12, 0, timeZone) + 24 * 60 * 60 * 1000
+  const tomorrow = zonedParts(nextNoon, timeZone)
+  return zonedWallToEpoch(tomorrow.year, tomorrow.month, tomorrow.day, hour24, minute, timeZone)
 }
 
 export function zonedWeekday(instant: number, timeZone = HABITAT_TZ): number {
@@ -318,15 +359,17 @@ function extractPrompt(text: string): string {
   // Trailing (or leftover) text after the duration/clock is the label, e.g. "in 20 minutes check the oven".
   // Schedule scaffolding alone, e.g. "set a timer for 20 minutes", stays unlabeled.
   let remainder = clean(foldApostrophes(text))
-  remainder = remainder.replace(/^(?:please\s+)?(?:set\s+(?:a\s+)?)?(?:timer|reminder)s?(?:\s+for)?\s*/i, '')
-  remainder = remainder.replace(/^(?:please\s+)?(?:remind\s+me)\s*/i, '')
-  remainder = remainder.replace(/^(?:please\s+)?(?:(?:do\s+not|don'?t|never)\s+let\s+me\s+forget(?:\s+to)?)\s*/i, '')
+  remainder = remainder.replace(/^(?:(?:hey\s+)?ordis[,\s]+)?(?:(?:could|can|would|will)\s+you\s+)?(?:please\s+)?/i, '')
+  remainder = remainder.replace(/^(?:set\s+(?:an?\s+)?)?(?:timer|reminder|alarm)s?(?:\s+for)?\s*/i, '')
+  remainder = remainder.replace(/^(?:remind\s+me|(?:ping|nudge|buzz|alert)\s+me|wake\s+me(?:\s+up)?)\s*/i, '')
+  remainder = remainder.replace(/^(?:(?:do\s+not|don'?t|never)\s+let\s+me\s+forget(?:\s+to)?)\s*/i, '')
   return finalizePrompt(remainder)
 }
 
 function taskKind(text: string, clock: boolean): HabitatTaskKind {
   if (isDontLetMeForget(text)) return 'reminder'
   if (/\bremind/i.test(text)) return 'reminder'
+  if (isParaphraseSchedule(text)) return 'reminder'
   if (/\btimer/i.test(text)) return 'timer'
   return clock ? 'reminder' : 'timer'
 }
@@ -432,6 +475,8 @@ export function looksLikeSchedule(text: string): boolean {
   if (/^(?:please\s+)?(?:remind me\s+)?at\s+\d/i.test(trimmed)) return true
   // "Don't let me forget to call mom in 30 minutes" — a reminder, not a forget command.
   if (isDontLetMeForget(text) && (matchDuration(text) || CLOCK_RE.test(text))) return true
+  // Paraphrase schedules ("ping me in a quarter of an hour", "wake me up at 7am tomorrow", "set an alarm for 6:30am").
+  if (isParaphraseSchedule(text) && (matchDuration(text) || CLOCK_RE.test(text))) return true
   return false
 }
 
@@ -491,13 +536,17 @@ export function parseSchedule(
     const minute = clock[2] ? Number(clock[2]) : 0
     const converted = hour24FromClock(hour, minute, clock[3] ?? 'am')
     if (!converted) return null
-    const dueAt = nextClockDue(converted.hour, converted.minute, now, timeZone)
+    const explicitTomorrow = /\btomorrow\b/i.test(text)
+    const dueAt = explicitTomorrow
+      ? tomorrowClockDue(converted.hour, converted.minute, now, timeZone)
+      : nextClockDue(converted.hour, converted.minute, now, timeZone)
     const before = text.slice(0, clock.index)
     const after = text.slice(clock.index + clock[0].length)
+    const rest = explicitTomorrow ? `${before} ${after}`.replace(/\btomorrow\b/gi, ' ') : `${before} ${after}`
     return {
       kind: taskKind(text, true),
       dueAt,
-      prompt: extractPrompt(`${before} ${after}`)
+      prompt: extractPrompt(rest)
     }
   }
   const duration = matchDuration(text)
