@@ -1,0 +1,43 @@
+{
+  "B6": {
+    "name": "of70_deep_dual",
+    "source": "of70_s1.16_g260",
+    "voice": "blend 0.70 am_onyx + 0.30 am_fenrir",
+    "synthSpeed": 1.16,
+    "detuneCents": -340,
+    "filters": [
+      {
+        "type": "highpass",
+        "frequency": 45,
+        "Q": 0.707
+      },
+      {
+        "type": "lowshelf",
+        "frequency": 140,
+        "gain": 1.5
+      },
+      {
+        "type": "peaking",
+        "frequency": 3000,
+        "gain": 7,
+        "Q": 0.8
+      },
+      {
+        "type": "highshelf",
+        "frequency": 3200,
+        "gain": 4
+      }
+    ],
+    "layers": [
+      {
+        "detuneCents": -362,
+        "delayMs": 12,
+        "gainDb": -14
+      }
+    ],
+    "am": {
+      "hz": 40,
+      "depth": 0.08
+    }
+  }
+}
