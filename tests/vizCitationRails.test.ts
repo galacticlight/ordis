@@ -21,9 +21,9 @@ import { parseEvent } from '../src/vizWindow/protocol'
 // OATE-11 citation rails hook (brief 05 item 7).
 const CANARY = 'CANARY_SECRET_9912'
 const URL_CANARY = 'https://secret.internal/api?token=xyz'
-const PATH_MAC = '/Users/prince/Desktop/private-tax-2026.xlsx'
-const PATH_WS = '/workspace/ordis-private/notes.md'
-const LEAKS = [CANARY, 'secret.internal', 'token=xyz', 'https', 'prince', 'private-tax', '/Users', '/workspace', 'xlsx', '.md', 'Desktop']
+const PATH_MAC = '/Users/operator/Desktop/private-tax-2026.xlsx'
+const PATH_WS = '/srv/projects/ordis-private/notes.md'
+const LEAKS = [CANARY, 'secret.internal', 'token=xyz', 'https', 'operator', 'private-tax', '/Users', '/srv/projects', 'xlsx', '.md', 'Desktop']
 
 const memory = {
   ...DEFAULT_MEMORY,

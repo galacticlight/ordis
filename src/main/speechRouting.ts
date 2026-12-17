@@ -12,6 +12,28 @@ import type { PlayHandle, SpeechPcm } from '../shared/voice/speechQueue'
 
 export const VOICE_STOP_CHANNEL = 'ordis:voice-stop'
 
+export interface SpeechGateInput {
+  /** Sticky once the Operator has woken Ordis (voiceGate.ts). */
+  voiceUnlocked: boolean
+  voiceOutEnabled: boolean
+  ttsAvailable: boolean
+}
+
+export type SpeechGateResult =
+  | { allowed: true }
+  | { allowed: false; reason: 'voice-gated' | 'voice-out-disabled' | 'tts-unavailable' }
+
+/**
+ * Pure speech playback gate (Item 5): once the Operator has unlocked voiceGate, speech is allowed
+ * regardless of whether the overlay is currently interactive or click-through.
+ */
+export function speechGateDecision(input: SpeechGateInput): SpeechGateResult {
+  if (!input.voiceUnlocked) return { allowed: false, reason: 'voice-gated' }
+  if (!input.voiceOutEnabled) return { allowed: false, reason: 'voice-out-disabled' }
+  if (!input.ttsAvailable) return { allowed: false, reason: 'tts-unavailable' }
+  return { allowed: true }
+}
+
 export function clipDurationMs(clip: SpeechPcm): number {
   return clip.sampleRate > 0 ? (clip.pcm.length / clip.sampleRate) * 1000 : 0
 }

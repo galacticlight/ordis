@@ -64,6 +64,7 @@ import {
   cancelSpeechAndRenderer,
   overlaySpeakersFlag,
   routePlayback,
+  speechGateDecision,
   startRendererTimedPlayback,
   VOICE_STOP_CHANNEL,
   VoiceStopper,
@@ -430,15 +431,15 @@ function persist(): void {
 }
 
 function speechGateOpen(): boolean {
-  if (!interactive) {
-    console.error('Ordis playback missed: overlay is click-through')
-    return false
-  }
   if (!canSpeak(voiceGate) || !settings.voiceOutEnabled || !ttsAvailable()) {
     if (!canSpeak(voiceGate)) console.error('Ordis playback missed: voice gated')
     return false
   }
-  return true
+  return speechGateDecision({
+    voiceUnlocked: canSpeak(voiceGate),
+    voiceOutEnabled: settings.voiceOutEnabled,
+    ttsAvailable: ttsAvailable()
+  }).allowed
 }
 
 /**
@@ -479,10 +480,6 @@ const speechQueue = new SpeechQueue({
   },
   cancelSynth: cancelTtsQueue,
   play: (clip) => {
-    if (!interactive) {
-      console.error('Ordis playback missed: overlay is click-through')
-      return { done: Promise.resolve(), stop: () => undefined }
-    }
     const personaTag = personaTagForClip(clip)
     if (personaClipNeedsRenderer(personaTag)) {
       // Avatar (detune/DSP) and Moss Verdin (raw) play in the renderer Web Audio path: afplay cannot detune or fade.
@@ -496,7 +493,6 @@ const speechQueue = new SpeechQueue({
     })
   },
   onPlay: ({ pcm, started }) => {
-    if (!interactive) return
     const personaTag = personaTagForClip(pcm)
     const personaRenderer = personaClipNeedsRenderer(personaTag)
     const rendererSpeakers = voiceEffectOn() || personaRenderer
@@ -545,14 +541,7 @@ function enqueueSentence(sentence: string, speech?: ReplySpeech): void {
 
 function speak(text: string, speech?: ReplySpeech): void {
   if (speech && !speech.stream.active) return
-  if (!interactive) {
-    console.error('Ordis playback missed: overlay is click-through')
-    return
-  }
-  if (!canSpeak(voiceGate) || !settings.voiceOutEnabled || !ttsAvailable()) {
-    if (!canSpeak(voiceGate)) console.error('Ordis playback missed: voice gated')
-    return
-  }
+  if (!speechGateOpen()) return
   const trimmed = text.trim()
   if (!trimmed) {
     sendOverlay('ordis:status', 'idle')
@@ -1171,6 +1160,9 @@ function registerIpc(): void {
 }
 
 app.commandLine.appendSwitch('enable-transparent-visuals')
+// Allow renderer Web Audio (Cephalon / Avatar / Moss Verdin) to resume without a DOM click gesture
+// (e.g. hover-wake, tray/hotkey wake, due reminder, or click-through playback).
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
 
 const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) {
