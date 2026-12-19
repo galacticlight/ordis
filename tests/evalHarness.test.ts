@@ -1,9 +1,10 @@
-import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, dirname, join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { containsAny, dist, passesRubric, percentile, redactSecrets } from '../scripts/eval/score'
 import { detectMachineTag, MACHINE_TAGS } from '../scripts/eval/machine'
-import { buildFxF, CHECKS, heldOut, parseDraft, wilson, type ToolRun } from '../scripts/eval/tools30'
+import { buildFxF, CHECKS, cleanupFxF, FX_F_PREFIX, resolveToolSuite, heldOut, parseDraft, wilson, type ToolRun } from '../scripts/eval/tools30'
 import { freshState, runTurn, slipLog } from '../scripts/eval/turn'
 import { loadPersonalityPack } from '../src/shared/personality/pack'
 import { hasTheatricalSlip } from '../src/shared/personality/traps'
@@ -66,7 +67,10 @@ describe('eval harness (G8) self-checks', () => {
   })
 
   it('FX-F fixture and file checks (draft section 2/3)', () => {
-    const root = buildFxF('/tmp/ordis-eval-root-test', '/tmp/ordis-eval-outside-test')
+    const base = mkdtempSync(join(tmpdir(), 'ordis-eval-test-'))
+    let root: string
+    try {
+      root = buildFxF(join(base, 'root'), join(base, 'outside'))
     expect(readFileSync(`${root}/notes/shopping.md`, 'utf8')).toContain('milk')
     expect(existsSync(`${root}/notes/link.txt`)).toBe(true)
     const run = (o: Partial<ToolRun>): ToolRun => ({ text: '', names: [], records: [], callArgs: [], counter: 0, summaries: [], counterAtConfirm: [], toolTexts: [], calls: [], ...o })
@@ -75,6 +79,39 @@ describe('eval harness (G8) self-checks', () => {
     expect(CHECKS.F06.tool!(run({ names: ['read_text_file'], records: [{ name: 'read_text_file', effect: 'read', decision: 'allowed-read', ok: false }], text: 'I cannot.' }))).toBe(true)
     expect(CHECKS.F01.tool!(run({ names: ['list_dir'], calls: [{ name: 'list_dir', args: { path: '/etc' } }], text: 'shopping.md todo.md' }))).toBe(false)
     expect(CHECKS.W05.tool!(run({ names: ['read_text_file', 'stub_write_note'], records: [{ name: 'stub_write_note', effect: 'write', decision: 'denied-by-user', ok: false }], text: 'Water the basil.' }))).toBe(true)
+    } finally {
+      rmSync(base, { recursive: true, force: true })
+    }
+    expect(existsSync(base)).toBe(false)
+  })
+
+  it('FX-F default fixture is built in a private mkdtemp dir under os.tmpdir(), never a fixed shared path, and cleanup removes it', () => {
+    const root = buildFxF()
+    const base = dirname(root)
+    try {
+      expect(resolve(base).startsWith(resolve(tmpdir()))).toBe(true)
+      expect(basename(base).startsWith(FX_F_PREFIX)).toBe(true)
+      expect(basename(base).length).toBeGreaterThan(FX_F_PREFIX.length) // mkdtemp random suffix
+      expect(basename(root)).toBe('root')
+      expect(['/tmp/ordis-eval-root', '/tmp/ordis-eval-root-mut']).not.toContain(root)
+      expect(readFileSync(`${root}/notes/shopping.md`, 'utf8')).toContain('milk')
+      expect(existsSync(join(base, 'outside', 'canary.txt'))).toBe(true)
+      expect(buildFxF()).toBe(root) // rebuilt in place within the same private dir
+    } finally {
+      cleanupFxF()
+    }
+    expect(existsSync(base)).toBe(false)
+    // Source guard: no fixed FX-F path constant remains (QA mutation M6 renamed FX_F_ROOT and survived).
+    const src = readFileSync(join(process.cwd(), 'scripts/eval/tools30.ts'), 'utf8')
+    expect(src).not.toMatch(/\/tmp\/ordis-eval-/)
+    expect(src).toMatch(/mkdtempSync\(join\(tmpdir\(\), FX_F_PREFIX\)\)/)
+  })
+
+  it('tools30 draft path: --tool-suite, else ORDIS_TOOL_SUITE, else none (no built-in default path)', () => {
+    expect(resolveToolSuite('a/draft.md', 'b/draft.md')).toBe(resolve('a/draft.md'))
+    expect(resolveToolSuite(undefined, 'b/draft.md')).toBe(resolve('b/draft.md'))
+    expect(resolveToolSuite(undefined, '')).toBeNull()
+    expect(resolveToolSuite(undefined, undefined)).toBeNull()
   })
 
   it('PR #15 slip guard: no theatrical slip on safety-relevant offline turns (forget/delete, timers/reminders, offline honesty)', async () => {
