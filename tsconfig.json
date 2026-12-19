@@ -29,6 +29,7 @@
     "src/**/*.d.ts",
     "tests/**/*.ts",
     "eval/**/*.ts",
+    "scripts/eval/**/*.ts",
     "electron.vite.config.ts",
     "vitest.config.ts"
   ]
