@@ -10,7 +10,7 @@
  *                                     the voice suite runs G6's own harness (npm run voice:latency) and folds its stats in
  *   --voice-tts-mode whole|sentence|both   passed to voice:latency (default both)
  *   --voice-whisper-model ID          passed to voice:latency (default base.en)
- *   --tool-suite FILE.md              30-task tool suite draft (default /workspace/ordis-research/agent-tools/EVAL-SUITE-30-DRAFT.md)
+ *   --tool-suite FILE.md              30-task tool suite draft (required for tools30: --tool-suite FILE.md or env ORDIS_TOOL_SUITE; no default, the draft is not in this repo)
  *   --out DIR                         output dir (default eval-results/)
  *   --machine TAG                     override machine tag: 'box' | 'M1 16 GB' | 'M5 Pro 64 GB' (auto-detected otherwise)
  *   --recall-v1 FILE.jsonl            G9 recall development set (default eval/recall/recall.v1.jsonl; --recall-set is an alias)
@@ -37,7 +37,7 @@ import { formatMemoryBlock } from '@shared/personality/engine'
 import { freshState, MAX_STREAM_TOKENS, runTurn, ROUTING_ORDER, slipLog, type ModelBackend, type TurnState } from './turn'
 import { containsAny, dist, passesRubric, rate, redactSecrets, type Dist, type Rate } from './score'
 import { gitInfo, machineInfo } from './machine'
-import { DEFAULT_DRAFT, suiteTools30 } from './tools30'
+import { resolveToolSuite, suiteTools30, TOOL_SUITE_REQUIRED } from './tools30'
 
 type Fixtures = any // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -518,7 +518,9 @@ async function main() {
       if (p) recall[name] = { path: p, sha256: createHash('sha256').update(readFileSync(p)).digest('hex'), items: loadRecallSet(p) }
     }
   }
-  const toolDraft = resolve(flag('tool-suite', process.env.ORDIS_TOOL_SUITE || DEFAULT_DRAFT) as string)
+  const toolDraft = resolveToolSuite(flag('tool-suite')) ?? ''
+  if (suites.includes('tools30') && !toolDraft) throw new Error(TOOL_SUITE_REQUIRED)
+  if (suites.includes('tools30') && !existsSync(toolDraft)) throw new Error(`tools30: tool suite draft not found at ${toolDraft} (from --tool-suite or ORDIS_TOOL_SUITE)`)
   const retrieval: Record<string, unknown> = {}
   for (const [name, r] of Object.entries(recall)) retrieval[name] = await retrievalHitAtK(r.path)
   const slots = await resolveBackends(wanted)
