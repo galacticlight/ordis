@@ -522,6 +522,35 @@ function parseRecurringSchedule(
   }
 }
 
+/**
+ * Explicit "tomorrow" as a day word for a clock schedule (QA PQE-36 M-1 fix).
+ * Counts "tomorrow" only when it names the day, not when it is part of a label or negated:
+ * - possessive "tomorrow's meeting" is the label, not the day;
+ * - "the day after tomorrow" is two days out (not handled here, left as before 8a);
+ * - "not tomorrow" / "never tomorrow" negates the day.
+ * Returns the text with only those day-word occurrences removed, so labels keep other "tomorrow" words.
+ */
+const TOMORROW_WORD_RE = /\btomorrow\b(?!'s\b)/gi
+export function splitExplicitTomorrow(text: string): { tomorrow: boolean; stripped: string } {
+  const folded = foldApostrophes(text)
+  let tomorrow = false
+  let out = ''
+  let last = 0
+  for (const m of folded.matchAll(TOMORROW_WORD_RE)) {
+    const i = m.index ?? 0
+    const before = folded.slice(0, i)
+    const dayAfter = /\bday\s+after\s+$/i.test(before)
+    const negated = /\b(?:not|never)\s+$/i.test(before)
+    if (dayAfter || negated) continue
+    tomorrow = true
+    out += folded.slice(last, i) + ' '
+    last = i + m[0].length
+  }
+  out += folded.slice(last)
+  // Keep the original text untouched when nothing was a day word, so labels are byte-identical to before.
+  return { tomorrow, stripped: tomorrow ? out : text }
+}
+
 export function parseSchedule(
   text: string,
   now: number,
@@ -536,13 +565,16 @@ export function parseSchedule(
     const minute = clock[2] ? Number(clock[2]) : 0
     const converted = hour24FromClock(hour, minute, clock[3] ?? 'am')
     if (!converted) return null
-    const explicitTomorrow = /\btomorrow\b/i.test(text)
+    const day = splitExplicitTomorrow(text)
+    const explicitTomorrow = day.tomorrow
     const dueAt = explicitTomorrow
       ? tomorrowClockDue(converted.hour, converted.minute, now, timeZone)
       : nextClockDue(converted.hour, converted.minute, now, timeZone)
-    const before = text.slice(0, clock.index)
-    const after = text.slice(clock.index + clock[0].length)
-    const rest = explicitTomorrow ? `${before} ${after}`.replace(/\btomorrow\b/gi, ' ') : `${before} ${after}`
+    const dayText = day.stripped
+    const dayClock = explicitTomorrow ? CLOCK_RE.exec(dayText) : null
+    const before = dayClock ? dayText.slice(0, dayClock.index) : text.slice(0, clock.index)
+    const after = dayClock ? dayText.slice(dayClock.index + dayClock[0].length) : text.slice(clock.index + clock[0].length)
+    const rest = `${before} ${after}`
     return {
       kind: taskKind(text, true),
       dueAt,
