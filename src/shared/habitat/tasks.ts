@@ -709,7 +709,6 @@ export function splitExplicitTomorrow(text: string): { tomorrow: boolean; stripp
   }
   out += folded.slice(last)
   // Keep the original text untouched when nothing was a day word, so labels are byte-identical to before.
-  if (corrected === 'tomorrow') tomorrow = true
   if (!tomorrow && sawDayAfter) return { tomorrow: false, stripped: text, dayAfter: true }
   return { tomorrow, stripped: tomorrow ? out : text }
 }

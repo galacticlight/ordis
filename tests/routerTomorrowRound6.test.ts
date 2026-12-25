@@ -93,6 +93,8 @@ describe('QA round 6', () => {
       expect(day(text), text).toBe('tomorrow')
     }
     expect(label('actually no, remind me at 3pm tomorrow')).toBe('actually no, remind me')
+    expect(day("remind me at 3pm tomorrow, I can't wait for today to be over")).toBe('tomorrow')
+    expect(day("remind me at 3pm tomorrow, I can't make it today")).toBe('tomorrow')
   })
 
   it('I-1: "the day after tomorrow" is day+2 for every opener that schedules', () => {
