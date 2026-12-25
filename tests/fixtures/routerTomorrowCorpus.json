@@ -27,10 +27,9 @@
   },
   {
    "text": "remind me at 3pm the day after tomorrow to call",
-   "day": "not-tomorrow",
+   "day": "day+2",
    "label": "call",
-   "category": "qa-r1",
-   "knownUnsupported": "means +2 days (day after tomorrow); router cannot express +2, falls back to today"
+   "category": "qa-r1"
   },
   {
    "text": "remind me at 3pm tomorrow for tomorrow's meeting",
@@ -970,6 +969,144 @@
    "label": ", not — tomorrow",
    "category": "r4-req",
    "unsure": true
+  },
+  {
+   "text": "would you not remind me at 5pm tomorrow?",
+   "day": "today",
+   "label": "not remind me tomorrow?",
+   "category": "r6 L-1"
+  },
+  {
+   "text": "will you not remind me at 2pm tomorrow?",
+   "day": "today",
+   "label": "not remind me tomorrow?",
+   "category": "r6 L-1"
+  },
+  {
+   "text": "could you not remind me tomorrow at 6pm?",
+   "day": "today",
+   "label": "not remind me tomorrow ?",
+   "category": "r6 L-1"
+  },
+  {
+   "text": "shouldn't you remind me tomorrow at 5pm?",
+   "day": "tomorrow",
+   "label": "shouldn't you remind me ?",
+   "category": "r6 L-1"
+  },
+  {
+   "text": "do you not want to remind me tomorrow at 4pm?",
+   "day": "tomorrow",
+   "label": "remind me ?",
+   "category": "r6 L-1"
+  },
+  {
+   "text": "why not remind me tomorrow at 2pm?",
+   "day": "tomorrow",
+   "label": "why not remind me ?",
+   "category": "r6 L-1"
+  },
+  {
+   "text": "can you remind me at 5pm tomorrow?",
+   "day": "tomorrow",
+   "label": "?",
+   "category": "r6 L-1"
+  },
+  {
+   "text": "remind me at 5pm tomorrow, actually today",
+   "day": "today",
+   "label": "tomorrow, actually today",
+   "category": "r6 L-2"
+  },
+  {
+   "text": "remind me at 2pm tomorrow. wait, today",
+   "day": "today",
+   "label": "tomorrow. wait, today",
+   "category": "r6 L-2"
+  },
+  {
+   "text": "remind me at 5pm tomorrow, make it today",
+   "day": "today",
+   "label": "tomorrow, make it today",
+   "category": "r6 L-2"
+  },
+  {
+   "text": "remind me at 2pm tomorrow, today instead",
+   "day": "today",
+   "label": "tomorrow, today instead",
+   "category": "r6 L-2"
+  },
+  {
+   "text": "cancel tomorrow and remind me at 6pm today",
+   "day": "today",
+   "label": "cancel tomorrow and remind me today",
+   "category": "r6 L-2"
+  },
+  {
+   "text": "remind me at 5pm tomorrow? no, today please",
+   "day": "today",
+   "label": "tomorrow? no, today please",
+   "category": "r6 L-2"
+  },
+  {
+   "text": "remind me at 2pm today. actually, tomorrow",
+   "day": "tomorrow",
+   "label": "today. actually",
+   "category": "r6 L-2"
+  },
+  {
+   "text": "remind me at 6pm today, wait, make it tomorrow",
+   "day": "tomorrow",
+   "label": "today, wait, make it",
+   "category": "r6 L-2"
+  },
+  {
+   "text": "remind me at 2pm today, tomorrow instead",
+   "day": "tomorrow",
+   "label": "today, instead",
+   "category": "r6 L-2"
+  },
+  {
+   "text": "wake me at 6am the day after tomorrow",
+   "day": "day+2",
+   "label": "the day after tomorrow",
+   "category": "r6 I-1"
+  },
+  {
+   "text": "remind me the day after tomorrow at 5pm to water the plants",
+   "day": "day+2",
+   "label": "water the plants",
+   "category": "r6 I-1"
+  },
+  {
+   "text": "alert me at 2pm the day after tomorrow",
+   "day": "day+2",
+   "label": "the day after tomorrow",
+   "category": "r6 I-1"
+  },
+  {
+   "text": "set an alarm for 7am tomorrow",
+   "day": "tomorrow",
+   "label": "",
+   "category": "r6 I-2"
+  },
+  {
+   "text": "set a reminder for 5pm tomorrow",
+   "day": "tomorrow",
+   "label": "",
+   "category": "r6 I-2"
+  },
+  {
+   "text": "would you mind reminding me at 2pm tomorrow?",
+   "day": "tomorrow",
+   "label": "?",
+   "category": "r6 I-2"
+  },
+  {
+   "text": "please set an alarm for 9pm tomorrow",
+   "day": "tomorrow",
+   "label": "",
+   "category": "r6 I-2"
   }
  ]
 }

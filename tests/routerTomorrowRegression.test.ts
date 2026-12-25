@@ -38,9 +38,10 @@ describe('QA M-1: "tomorrow" only moves a clock schedule when it names the day',
     expect(p?.prompt).toBe('not tomorrow but today')
   })
 
-  it('QA: "remind me at 3pm the day after tomorrow to call" is not read as tomorrow (same as before 8a)', () => {
+  it('QA round 6 I-1: "remind me at 3pm the day after tomorrow to call" is two days out', () => {
     const p = parseSchedule('remind me at 3pm the day after tomorrow to call', NOW_10AM)
-    expect(p?.dueAt).toBe(TODAY_3PM)
+    expect(p?.dueAt).toBe(Date.parse('2026-06-17T15:00:00-07:00'))
+    expect(p?.prompt).toBe('call')
   })
 
   it('a day-word "tomorrow" plus a possessive keeps the possessive in the label', () => {

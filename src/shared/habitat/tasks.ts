@@ -251,6 +251,19 @@ export function tomorrowClockDue(
   return zonedWallToEpoch(tomorrow.year, tomorrow.month, tomorrow.day, hour24, minute, timeZone)
 }
 
+/** QA round 6 I-1: "the day after tomorrow" is two days out, at the given clock. */
+export function dayAfterTomorrowClockDue(
+  hour24: number,
+  minute: number,
+  now: number,
+  timeZone = HABITAT_TZ
+): number {
+  const parts = zonedParts(now, timeZone)
+  const noonAfter = zonedWallToEpoch(parts.year, parts.month, parts.day, 12, 0, timeZone) + 2 * 24 * 60 * 60 * 1000
+  const day = zonedParts(noonAfter, timeZone)
+  return zonedWallToEpoch(day.year, day.month, day.day, hour24, minute, timeZone)
+}
+
 export function zonedWeekday(instant: number, timeZone = HABITAT_TZ): number {
   const label = new Intl.DateTimeFormat('en-US', { timeZone, weekday: 'short' }).format(new Date(instant))
   const map: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }
@@ -477,6 +490,7 @@ function foldMissingApostrophes(text: string): string {
 }
 
 export function looksLikeSchedule(text: string): boolean {
+  text = normalizeScheduleOpeners(text)
   if (
     isCancelQuery(text) ||
     isListQuery(text) ||
@@ -600,9 +614,15 @@ function negationGovernsTomorrow(sentence: string, question = false): boolean {
   }
   const cleaned = scope.replace(TOMORROW_NEG_IDIOM_RE, ' ')
   // QA round 5 (Candidate B): a double negation or a question is not a decline.
-  if (question || DOUBLE_NEGATION_RE.test(sentence)) return false
+  if (DOUBLE_NEGATION_RE.test(sentence)) return false
+  // QA round 6 L-1: a decline phrased as a question ("can/could/would/will you not remind me ...?") is a decline.
+  // Rhetorical questions ("shouldn't you ...?", "do you not want ...?", "why not ...?") keep the question fallback.
+  if (question && !NEGATIVE_QUESTION_DECLINE_RE.test(sentence)) return false
   return NEG_DECLINES_RE.test(cleaned) || NO_REMINDER_RE.test(cleaned)
 }
+
+const NEGATIVE_QUESTION_DECLINE_RE =
+  /\b(?:can|could|would|will)\s+you\s+not\s+(?:remind|schedule|set|wake|alert|ping|nudge|notify|tell|call|text|message)\b/i
 
 const DOUBLE_NEGATION_RE =
   /\bnot\s+that\b|\b(?:can'?t|cannot|wouldn'?t|won'?t)\s+say\b|\b(?:don'?t|do\s+not|never|won'?t)\s+not\b|\bnot\s+(?:that\s+)?(?:don'?t|do\s+not)\b/i
@@ -613,16 +633,48 @@ const NOUN_CONTEXT_BEFORE = new Set([
 ])
 const TIME_OF_DAY = new Set(['morning', 'afternoon', 'evening', 'night'])
 
+// QA round 6 L-2: self-correction. After a correction marker, the last day named decides the day.
+const CORRECTION_MARKER_RE =
+  /\bactually\b|(?<!\bcan'?t\s)\bwait\b|\bscratch\s+that\b|(?<!\bcan'?t\s)\bmake\s+it\b|\binstead\b(?!\s+of\b)|\bcancel\s+(?:tomorrow|today)\b|\bno\s*,\s*today\b|\?\s*no\b/gi
+const DAY_WORD_RE = /\b(today|tonight|tomorrow)\b/gi
+
+/** 'tomorrow', 'today', or null when there is no correction marker followed by a day word. */
+function correctedDay(folded: string): 'tomorrow' | 'today' | null {
+  let end = -1
+  for (const m of folded.matchAll(CORRECTION_MARKER_RE)) end = (m.index ?? 0) + m[0].length
+  if (end < 0) return null
+  const days = [...folded.slice(end).matchAll(DAY_WORD_RE)]
+  if (days.length === 0) {
+    // "<day> instead": the replacement day comes just before "instead".
+    const beforeInstead = /\b(today|tonight|tomorrow)\s+instead\b(?!\s+of\b)/i.exec(folded)
+    if (!beforeInstead) return null
+    return beforeInstead[1].toLowerCase() === 'tomorrow' ? 'tomorrow' : 'today'
+  }
+  const last = days[days.length - 1]
+  if (last[1].toLowerCase() !== 'tomorrow') return 'today'
+  const before = folded.slice(end, end + (last.index ?? 0))
+  // A declined or rejected "tomorrow" after the marker does not choose tomorrow.
+  if (/\b(?:not|never|skip|scratch|cancel)\s+$/i.test(before) || /\bday\s+after\s+$/i.test(before)) return 'today'
+  return 'tomorrow'
+}
+
 const TOMORROW_WORD_RE = /\btomorrow\b(?!'s\b)/gi
-export function splitExplicitTomorrow(text: string): { tomorrow: boolean; stripped: string } {
+export function splitExplicitTomorrow(text: string): { tomorrow: boolean; stripped: string; dayAfter?: boolean } {
   const folded = foldMissingApostrophes(foldApostrophes(text))
+  const corrected = correctedDay(folded)
+  if (corrected === 'today') {
+    // Keep the original text, as the declined-reminder path does, so "tomorrow" stays in the label.
+    return { tomorrow: false, stripped: text }
+  }
   let tomorrow = false
+  let sawDayAfter = false
   let out = ''
   let last = 0
   for (const m of folded.matchAll(TOMORROW_WORD_RE)) {
     const i = m.index ?? 0
     const before = folded.slice(0, i)
     const dayAfter = /\bday\s+after\s+$/i.test(before)
+    if (dayAfter) sawDayAfter = true
     const negated = /\b(?:not|never)\s+$/i.test(before)
     // QA round 3 M-1: a negation cancels "tomorrow" only when it governs it, i.e. it applies to the scheduling verb
     // in the same comma-separated segment ("don't remind me tomorrow", "don't schedule it tomorrow") or directly to
@@ -657,7 +709,27 @@ export function splitExplicitTomorrow(text: string): { tomorrow: boolean; stripp
   }
   out += folded.slice(last)
   // Keep the original text untouched when nothing was a day word, so labels are byte-identical to before.
+  if (corrected === 'tomorrow') tomorrow = true
+  if (!tomorrow && sawDayAfter) return { tomorrow: false, stripped: text, dayAfter: true }
   return { tomorrow, stripped: tomorrow ? out : text }
+}
+
+/**
+ * QA round 6 I-2: "set an alarm for 6am", "set a reminder for 4:30pm" and "would you mind reminding me at 4pm"
+ * are read as the existing "at <clock>" / "remind me" forms. Only applied when the text has no "at <clock>".
+ */
+function normalizeScheduleOpeners(text: string): string {
+  let t = text.replace(
+    /\bwould\s+you\s+mind\s+reminding\s+me\b/i,
+    (m) => (m[0] === m[0].toUpperCase() ? 'REMIND ME' : m[0][0] === m[0][0].toUpperCase() ? 'Remind me' : 'remind me')
+  )
+  if (!CLOCK_RE.test(t)) {
+    t = t.replace(
+      /\b(set\s+(?:an?\s+)?(?:alarm|reminder)s?\s+)for\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm)\b)/i,
+      '$1at $2'
+    )
+  }
+  return t
 }
 
 export function parseSchedule(
@@ -665,6 +737,7 @@ export function parseSchedule(
   now: number,
   timeZone = HABITAT_TZ
 ): { kind: HabitatTaskKind; dueAt: number; prompt: string; recurrence?: HabitatRecurrence } | null {
+  text = normalizeScheduleOpeners(text)
   if (!looksLikeSchedule(text)) return null
   const recurring = parseRecurringSchedule(text, now, timeZone)
   if (recurring) return recurring
@@ -678,7 +751,9 @@ export function parseSchedule(
     const explicitTomorrow = day.tomorrow
     const dueAt = explicitTomorrow
       ? tomorrowClockDue(converted.hour, converted.minute, now, timeZone)
-      : nextClockDue(converted.hour, converted.minute, now, timeZone)
+      : day.dayAfter
+        ? dayAfterTomorrowClockDue(converted.hour, converted.minute, now, timeZone)
+        : nextClockDue(converted.hour, converted.minute, now, timeZone)
     const dayText = day.stripped
     const dayClock = explicitTomorrow ? CLOCK_RE.exec(dayText) : null
     const before = dayClock ? dayText.slice(0, dayClock.index) : text.slice(0, clock.index)
