@@ -45,4 +45,21 @@ describe('logprobs parser size caps (QA L-1)', () => {
       MAX_CONTENT_ENTRIES_PER_LINE
     )
   })
+
+  it('a valid line just over MAX_SSE_LINE_CHARS whose entries are all within the other caps is not parsed (QA round 3 L-2)', () => {
+    // Pad the token text so the line is long, while every entry has few alternatives and there are few entries,
+    // so only the line-length check can reject it.
+    const padded = (len: number) =>
+      'data: ' +
+      JSON.stringify({
+        choices: [{ index: 0, delta: { content: 'x' }, logprobs: { content: [{ ...entry(5), token: 'p'.repeat(len) }] } }]
+      })
+    const base = padded(0).length
+    const over = padded(MAX_SSE_LINE_CHARS + 1 - base)
+    expect(over.length).toBe(MAX_SSE_LINE_CHARS + 1)
+    expect(parseSseTokenEntropies(over)).toEqual([])
+    const exact = padded(MAX_SSE_LINE_CHARS - base)
+    expect(exact.length).toBe(MAX_SSE_LINE_CHARS)
+    expect(parseSseTokenEntropies(exact)).toHaveLength(1)
+  })
 })
