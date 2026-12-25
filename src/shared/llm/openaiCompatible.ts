@@ -81,7 +81,8 @@ function safeExtraBody(extra: Record<string, unknown> | undefined): Record<strin
   const out: Record<string, unknown> = {}
   if (!extra) return out
   for (const [k, v] of Object.entries(extra)) {
-    if (EXTRA_BODY_BLOCKED_KEYS.includes(k)) continue
+    // QA round 3 I-1: match case-insensitively and ignore surrounding spaces ('Tools', 'TOOLS', 'tools ').
+    if (EXTRA_BODY_BLOCKED_KEYS.includes(k.trim().toLowerCase())) continue
     Object.defineProperty(out, k, { value: v, enumerable: true, writable: true, configurable: true })
   }
   return out

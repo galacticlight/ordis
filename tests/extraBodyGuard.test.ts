@@ -65,4 +65,14 @@ describe('extraBody cannot inject or override guarded keys (QA L-2)', () => {
   it('lists the guarded keys', () => {
     for (const k of ['tools', 'tool_choice', 'logprobs', 'top_logprobs']) expect(EXTRA_BODY_BLOCKED_KEYS).toContain(k)
   })
+
+  it('case variants and padded names of guarded keys are dropped too (QA round 3 I-1)', () => {
+    const body = chatCompletionsBody({
+      ...base,
+      extraBody: { Tools: [tool], TOOLS: [tool], 'tools ': [tool], Tool_Choice: 'required', Logprobs: true, Top_Logprobs: 20, Model: 'other' }
+    })
+    for (const k of ['Tools', 'TOOLS', 'tools ', 'Tool_Choice', 'Logprobs', 'Top_Logprobs', 'Model']) expect(k in body, k).toBe(false)
+    expect(body.tools).toBeUndefined()
+    expect(body.model).toBe('tiny-local')
+  })
 })
