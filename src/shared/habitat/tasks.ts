@@ -449,6 +449,18 @@ export function isRememberCommand(text: string): boolean {
   return /\b(remember that|remember this|note that|don'?t forget)\b/i.test(foldApostrophes(text))
 }
 
+/**
+ * A clock reminder ("remind me ... at 3pm") whose only "forget" is an idiom: "won't forget", "don't forget" as an
+ * aside, or "to not forget <something>". Plain forget/remember commands ("forget that I like tea", "don't forget that
+ * I like tea") have no "remind me" + clock and are unchanged.
+ */
+function isIdiomaticForgetReminder(text: string): boolean {
+  const folded = foldApostrophes(text)
+  if (!/\bremind\s+me\b/i.test(folded) || !CLOCK_RE.test(folded)) return false
+  if (/\b(?:forget|cancel|delete|remove|clear)\s+(?:the\s+|my\s+|all\s+)?(?:reminders?|timers?|alarms?)\b/i.test(folded)) return false
+  return /\b(?:won'?t|will\s+not|don'?t|do\s+not|not)\s+forget\b/i.test(folded)
+}
+
 export function looksLikeSchedule(text: string): boolean {
   if (
     isCancelQuery(text) ||
@@ -458,8 +470,8 @@ export function looksLikeSchedule(text: string): boolean {
     isRescheduleQuery(text) ||
     isRenameQuery(text) ||
     isRecallQuery(text) ||
-    isForgetQuery(text) ||
-    isRememberCommand(text)
+    (isForgetQuery(text) && !isIdiomaticForgetReminder(text)) ||
+    (isRememberCommand(text) && !isIdiomaticForgetReminder(text))
   ) {
     return false
   }
@@ -475,6 +487,9 @@ export function looksLikeSchedule(text: string): boolean {
   if (/^(?:please\s+)?(?:remind me\s+)?at\s+\d/i.test(trimmed)) return true
   // "Don't let me forget to call mom in 30 minutes" — a reminder, not a forget command.
   if (isDontLetMeForget(text) && (matchDuration(text) || CLOCK_RE.test(text))) return true
+  // QA round 4 I-1 (and similar): "I won't forget, remind me at 3pm tomorrow", "don't forget, remind me ...",
+  // "remind me at 3pm tomorrow, don't forget", "remind me at 3pm tomorrow to not forget the keys".
+  if (isIdiomaticForgetReminder(text)) return true
   // Paraphrase schedules ("ping me in a quarter of an hour", "wake me up at 7am tomorrow", "set an alarm for 6:30am").
   if (isParaphraseSchedule(text) && (matchDuration(text) || CLOCK_RE.test(text))) return true
   return false
@@ -535,22 +550,34 @@ const NOT_A_MODIFIED_NOUN = new Set([
   'morning', 'afternoon', 'evening', 'night', 'noon',
   'about', 'to', 'for', 'at', 'on', 'in', 'of', 'and', 'or', 'but', 'please', 'thanks', 'is', 'today', 'instead',
   'rather', 'with', 'from', 'by', 'before', 'after', 'until', 'till', 'if', 'when', 'then', 'so', 'ok', 'okay',
-  'not', 'no', 'never', 'because', 'as', 'around'
+  'not', 'no', 'never', 'because', 'as', 'around',
+  'call', 'remind', 'wake', 'text', 'message', 'email', 'ping', 'alert', 'tell', 'ask', 'buy', 'pick', 'take',
+  'bring', 'send', 'check', 'pay', 'meet', 'go', 'do', 'get', 'book', 'schedule', 'set', 'notify', 'nudge', 'buzz'
 ])
 
-const TOMORROW_NEG_IDIOM_RE =
-  /\b(?:can(?:no|')?t|cannot)\s+wait\b|\bno\s+(?:worries|problem|rush|hurry)\b|\bnot\s+bad\b|\bnever\s+mind\b|\b(?:do\s+not|don'?t|never)\s+let\s+me\s+forget\b|\b(?:do\s+not|don'?t)\s+forget\b/gi
-const SCHEDULE_VERB = '(?:remind|schedule|wake|alert|ping|nudge|buzz|notify|set|book|tell|call)'
-const NEG_BEFORE_VERB_RE = new RegExp(
-  "(?:\\b(?:do\\s+not|never|not|cannot)|n['\\u2019]t\\b)\\s+(?:ever\\s+)?" + SCHEDULE_VERB + "\\b",
+// QA round 4: a negation governs "tomorrow" when, in the same comma/sentence segment, it declines or negates the
+// reminder or the action: a negator (don't/do not/never/won't/no need to/no/not/...) followed, with a few words in
+// between, by a reminder/action word (remind, reminder, do, schedule, set, want, need, wake, ...), or "not"/"never"
+// directly before "tomorrow". Negations that do not decline anything ("I don't know", "it's not urgent", "can't wait")
+// do not govern, and neither does a bare "no," correction.
+const DECLINE_NEGATOR =
+  "(?:\\b(?:do\\s+not|never|no\\s+need(?:\\s+to)?|not|nope|nah|cannot|won'?t|will\\s+not|no)|n['\\u2019]t\\b)"
+const DECLINE_TARGET =
+  '(?:remind(?:er|ers)?|do|schedule|set|wake|alert|ping|nudge|buzz|notify|book|tell|call|text|message|bother|disturb|want|need)'
+const NEG_DECLINES_RE = new RegExp(
+  DECLINE_NEGATOR + "(?:\\s+(?!tomorrow\\b)[\\w'-]+){0,3}?\\s+" + DECLINE_TARGET + '\\b',
   'i'
 )
+const NO_REMINDER_RE = /\bno\s+(?:more\s+)?reminders?\b/i
+// Idioms whose negation does not decline anything. Removed from the segment before the decline check.
+const TOMORROW_NEG_IDIOM_RE =
+  /\b(?:can(?:no|')?t|cannot)\s+wait\b|\bno\s+(?:worries|problem|rush|hurry|big\s+deal)\b|\bnot\s+bad\b|\bnever\s+mind\b|\b(?:do\s+not|don'?t|never)\s+let\s+me\s+forget\b|\b(?:do\s+not|don'?t|won'?t|will\s+not)\s+forget\b|\b(?:do\s+not|don'?t)\s+(?:worry|know)\b|\bnot\s+urgent\b|\bwhy\s+not\b|\bisn'?t\s+it\b/gi
 
 /** True when a negation in the sentence (text before "tomorrow", same sentence) governs that "tomorrow". */
 function negationGovernsTomorrow(sentence: string): boolean {
   // Directly on "tomorrow", punctuation allowed between: "not tomorrow", "not, tomorrow", "never, tomorrow".
   if (/(?:\b(?:not|never)|n['\u2019]t)\s*[,:]?\s*$/i.test(sentence)) return true
-  const parts = sentence.split(',')
+  const parts = sentence.split(/,|\s[\u2014\u2013-]\s|[\u2014\u2013]/)
   let scope = parts[parts.length - 1] ?? ''
   if (scope.trim() === '' && parts.length >= 2) {
     // Trailing comma right before "tomorrow": look only at the comma segment just before it.
@@ -558,8 +585,15 @@ function negationGovernsTomorrow(sentence: string): boolean {
     if (/^(?:not|never)$/i.test(prev)) return true
     scope = prev
   }
-  return NEG_BEFORE_VERB_RE.test(scope.replace(TOMORROW_NEG_IDIOM_RE, ' '))
+  const cleaned = scope.replace(TOMORROW_NEG_IDIOM_RE, ' ')
+  return NEG_DECLINES_RE.test(cleaned) || NO_REMINDER_RE.test(cleaned)
 }
+
+/** Words before "tomorrow" that make a following noun phrase a label ("about tomorrow show", "my tomorrow show"). */
+const NOUN_CONTEXT_BEFORE = new Set([
+  'the', 'a', 'an', 'this', 'that', 'these', 'those', 'my', 'your', 'our', 'his', 'her', 'their', 'its', 'about', 'for'
+])
+const TIME_OF_DAY = new Set(['morning', 'afternoon', 'evening', 'night'])
 
 const TOMORROW_WORD_RE = /\btomorrow\b(?!'s\b)/gi
 export function splitExplicitTomorrow(text: string): { tomorrow: boolean; stripped: string } {
@@ -586,10 +620,16 @@ export function splitExplicitTomorrow(text: string): { tomorrow: boolean; stripp
     // following noun, so it is part of the label. Needs a determiner or "about"/"for" before it and a noun after it.
     const after = folded.slice(i + m[0].length)
     const nextWord = /^\s+([a-z][a-z'-]*)/i.exec(after)?.[1]?.toLowerCase()
+    const wordBefore = /([a-z']+)\s+$/i.exec(before)?.[1]?.toLowerCase()
+    const nounContext =
+      (wordBefore !== undefined && NOUN_CONTEXT_BEFORE.has(wordBefore)) ||
+      // QA round 4 I-2: bare "tomorrow show" right after the clock time.
+      /\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\s+$/i.test(before)
+    const afterNext = nextWord === undefined ? '' : after.slice(/^\s+[a-z][a-z'-]*/i.exec(after)![0].length)
+    const timeWordThenNoun =
+      nextWord !== undefined && TIME_OF_DAY.has(nextWord) && /^\s+[a-z]/i.test(afterNext) && !/^\s+(?:please|thanks|ok|okay)\b/i.test(afterNext)
     const nounModifier =
-      /\b(?:the|a|an|this|that|these|those|my|your|our|his|her|their|its|about|for)\s+$/i.test(before) &&
-      nextWord !== undefined &&
-      !NOT_A_MODIFIED_NOUN.has(nextWord)
+      nounContext && nextWord !== undefined && (!NOT_A_MODIFIED_NOUN.has(nextWord) || timeWordThenNoun)
     if (dayAfter || negated || negatedInClause || nounModifier) continue
     tomorrow = true
     out += folded.slice(last, i) + ' '
