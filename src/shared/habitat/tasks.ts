@@ -541,7 +541,16 @@ export function splitExplicitTomorrow(text: string): { tomorrow: boolean; stripp
     const before = folded.slice(0, i)
     const dayAfter = /\bday\s+after\s+$/i.test(before)
     const negated = /\b(?:not|never)\s+$/i.test(before)
-    if (dayAfter || negated) continue
+    // QA L-3: a negation anywhere earlier in the clause ("don't remind me tomorrow", "not, tomorrow"), ignoring
+    // punctuation between the negation and the word. The "don't let me forget" reminder idiom is not a negation.
+    const clause = before.slice(Math.max(before.lastIndexOf('.'), before.lastIndexOf(';'), before.lastIndexOf('!'), before.lastIndexOf('?')) + 1)
+    const clauseNoIdiom = clause.replace(/\b(?:do not|don'?t|never)\s+let\s+me\s+forget\b/gi, ' ').replace(/\bnever\s+mind\b/gi, ' ')
+    const negatedInClause = /\b(?:not|never|no)\b|n['’]t\b/i.test(clauseNoIdiom)
+    // QA L-3: "the tomorrow show" - "tomorrow" modifies the following noun, so it is part of the label.
+    const after = folded.slice(i + m[0].length)
+    const nounModifier =
+      /\bthe\s+$/i.test(before) && /^\s+[a-z]/i.test(after) && !/^\s+(?:morning|afternoon|evening|night|noon)\b/i.test(after)
+    if (dayAfter || negated || negatedInClause || nounModifier) continue
     tomorrow = true
     out += folded.slice(last, i) + ' '
     last = i + m[0].length
