@@ -75,6 +75,8 @@ describe('QA round 7', () => {
       ['2026-12-31T10:00:00-08:00', '2027-01-02', 'year boundary'],
       ['2026-11-01T10:00:00-08:00', '2026-11-03', 'DST end day'],
       ['2026-10-31T10:00:00-07:00', '2026-11-02', 'across DST end']
+      ,['2027-03-07T10:00:00-08:00', '2027-03-09', 'spring DST change day']
+      ,['2027-03-06T10:00:00-08:00', '2027-03-08', 'across spring DST change']
     ]
     for (const [nowIso, want, note] of cases) {
       it(`${note}: ${nowIso} -> ${want}`, () => {
