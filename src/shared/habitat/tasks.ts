@@ -530,6 +530,37 @@ function parseRecurringSchedule(
  * - "not tomorrow" / "never tomorrow" negates the day.
  * Returns the text with only those day-word occurrences removed, so labels keep other "tomorrow" words.
  */
+/** Words that can follow a day-word "tomorrow" and are not a noun it modifies. */
+const NOT_A_MODIFIED_NOUN = new Set([
+  'morning', 'afternoon', 'evening', 'night', 'noon',
+  'about', 'to', 'for', 'at', 'on', 'in', 'of', 'and', 'or', 'but', 'please', 'thanks', 'is', 'today', 'instead',
+  'rather', 'with', 'from', 'by', 'before', 'after', 'until', 'till', 'if', 'when', 'then', 'so', 'ok', 'okay',
+  'not', 'no', 'never', 'because', 'as', 'around'
+])
+
+const TOMORROW_NEG_IDIOM_RE =
+  /\b(?:can(?:no|')?t|cannot)\s+wait\b|\bno\s+(?:worries|problem|rush|hurry)\b|\bnot\s+bad\b|\bnever\s+mind\b|\b(?:do\s+not|don'?t|never)\s+let\s+me\s+forget\b|\b(?:do\s+not|don'?t)\s+forget\b/gi
+const SCHEDULE_VERB = '(?:remind|schedule|wake|alert|ping|nudge|buzz|notify|set|book|tell|call)'
+const NEG_BEFORE_VERB_RE = new RegExp(
+  "(?:\\b(?:do\\s+not|never|not|cannot)|n['\\u2019]t\\b)\\s+(?:ever\\s+)?" + SCHEDULE_VERB + "\\b",
+  'i'
+)
+
+/** True when a negation in the sentence (text before "tomorrow", same sentence) governs that "tomorrow". */
+function negationGovernsTomorrow(sentence: string): boolean {
+  // Directly on "tomorrow", punctuation allowed between: "not tomorrow", "not, tomorrow", "never, tomorrow".
+  if (/(?:\b(?:not|never)|n['\u2019]t)\s*[,:]?\s*$/i.test(sentence)) return true
+  const parts = sentence.split(',')
+  let scope = parts[parts.length - 1] ?? ''
+  if (scope.trim() === '' && parts.length >= 2) {
+    // Trailing comma right before "tomorrow": look only at the comma segment just before it.
+    const prev = (parts[parts.length - 2] ?? '').trim()
+    if (/^(?:not|never)$/i.test(prev)) return true
+    scope = prev
+  }
+  return NEG_BEFORE_VERB_RE.test(scope.replace(TOMORROW_NEG_IDIOM_RE, ' '))
+}
+
 const TOMORROW_WORD_RE = /\btomorrow\b(?!'s\b)/gi
 export function splitExplicitTomorrow(text: string): { tomorrow: boolean; stripped: string } {
   const folded = foldApostrophes(text)
@@ -541,15 +572,24 @@ export function splitExplicitTomorrow(text: string): { tomorrow: boolean; stripp
     const before = folded.slice(0, i)
     const dayAfter = /\bday\s+after\s+$/i.test(before)
     const negated = /\b(?:not|never)\s+$/i.test(before)
-    // QA L-3: a negation anywhere earlier in the clause ("don't remind me tomorrow", "not, tomorrow"), ignoring
-    // punctuation between the negation and the word. The "don't let me forget" reminder idiom is not a negation.
-    const clause = before.slice(Math.max(before.lastIndexOf('.'), before.lastIndexOf(';'), before.lastIndexOf('!'), before.lastIndexOf('?')) + 1)
-    const clauseNoIdiom = clause.replace(/\b(?:do not|don'?t|never)\s+let\s+me\s+forget\b/gi, ' ').replace(/\bnever\s+mind\b/gi, ' ')
-    const negatedInClause = /\b(?:not|never|no)\b|n['’]t\b/i.test(clauseNoIdiom)
-    // QA L-3: "the tomorrow show" - "tomorrow" modifies the following noun, so it is part of the label.
+    // QA round 3 M-1: a negation cancels "tomorrow" only when it governs it, i.e. it applies to the scheduling verb
+    // in the same comma-separated segment ("don't remind me tomorrow", "don't schedule it tomorrow") or directly to
+    // "tomorrow" ("not tomorrow", "not, tomorrow", "never tomorrow"). A negation in an earlier segment split off by a
+    // comma ("I can't wait, remind me ... tomorrow") does not count, nor do idioms (can't wait, no worries, no problem,
+    // no rush, not bad, never mind, don't let me forget). A bare "no," before "tomorrow" is a correction that confirms
+    // the day ("no, tomorrow is fine").
+    const sentence = before.slice(
+      Math.max(before.lastIndexOf('.'), before.lastIndexOf(';'), before.lastIndexOf('!'), before.lastIndexOf('?')) + 1
+    )
+    const negatedInClause = negationGovernsTomorrow(sentence)
+    // QA L-3 / round 3 L-1: "the tomorrow show", "about tomorrow show", "a tomorrow show" - "tomorrow" modifies the
+    // following noun, so it is part of the label. Needs a determiner or "about"/"for" before it and a noun after it.
     const after = folded.slice(i + m[0].length)
+    const nextWord = /^\s+([a-z][a-z'-]*)/i.exec(after)?.[1]?.toLowerCase()
     const nounModifier =
-      /\bthe\s+$/i.test(before) && /^\s+[a-z]/i.test(after) && !/^\s+(?:morning|afternoon|evening|night|noon)\b/i.test(after)
+      /\b(?:the|a|an|this|that|these|those|my|your|our|his|her|their|its|about|for)\s+$/i.test(before) &&
+      nextWord !== undefined &&
+      !NOT_A_MODIFIED_NOUN.has(nextWord)
     if (dayAfter || negated || negatedInClause || nounModifier) continue
     tomorrow = true
     out += folded.slice(last, i) + ' '
