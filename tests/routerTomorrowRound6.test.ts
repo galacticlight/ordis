@@ -41,7 +41,7 @@ describe('QA round 6', () => {
       'do you not want to remind me at 3pm tomorrow?',
       'why not remind me at 3pm tomorrow',
       "shouldn't you remind me tomorrow at 5pm?",
-      'do you not want to remind me tomorrow at 4pm?',
+      'do you not want to remind me tomorrow at 6pm?',
       'why not remind me tomorrow at 2pm?',
       'can you remind me at 5pm tomorrow?',
       'could you please remind me at 3pm tomorrow?'
@@ -103,7 +103,7 @@ describe('QA round 6', () => {
       'remind me at 4pm the day after tomorrow',
       'wake me at 7am the day after tomorrow',
       'wake me at 6am the day after tomorrow',
-      'remind me the day after tomorrow at 5pm to water the plants',
+      'remind me the day after tomorrow at 8am to water the plants',
       'alert me at 2pm the day after tomorrow',
       'set an alarm for 6am the day after tomorrow'
     ]) {

@@ -995,7 +995,7 @@
    "category": "r6 L-1"
   },
   {
-   "text": "do you not want to remind me tomorrow at 4pm?",
+   "text": "do you not want to remind me tomorrow at 6pm?",
    "day": "tomorrow",
    "label": "remind me ?",
    "category": "r6 L-1"
@@ -1073,7 +1073,7 @@
    "category": "r6 I-1"
   },
   {
-   "text": "remind me the day after tomorrow at 5pm to water the plants",
+   "text": "remind me the day after tomorrow at 8am to water the plants",
    "day": "day+2",
    "label": "water the plants",
    "category": "r6 I-1"
@@ -1107,6 +1107,42 @@
    "day": "tomorrow",
    "label": "",
    "category": "r6 I-2"
+  },
+  {
+   "text": "remind me at 6pm tomorrow, I can wait until today is over",
+   "day": "tomorrow",
+   "label": ", I can wait until today is over",
+   "category": "r7 L-1"
+  },
+  {
+   "text": "remind me at 6pm tomorrow, no, today works",
+   "day": "today",
+   "label": "tomorrow, no, today works",
+   "category": "r7 L-2"
+  },
+  {
+   "text": "can you just not remind me at 5pm tomorrow?",
+   "day": "today",
+   "label": "just not remind me tomorrow?",
+   "category": "r7 L-3"
+  },
+  {
+   "text": "will you please not remind me tomorrow at 2pm?",
+   "day": "today",
+   "label": "not remind me tomorrow ?",
+   "category": "r7 L-3"
+  },
+  {
+   "text": "remind me at 6pm today instead of tomorrow",
+   "day": "today",
+   "label": "today instead of tomorrow",
+   "category": "r7 I-1"
+  },
+  {
+   "text": "would you mind setting a reminder for 5pm tomorrow?",
+   "day": "tomorrow",
+   "label": "?",
+   "category": "r7 I-1"
   }
  ]
 }

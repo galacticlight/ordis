@@ -622,7 +622,7 @@ function negationGovernsTomorrow(sentence: string, question = false): boolean {
 }
 
 const NEGATIVE_QUESTION_DECLINE_RE =
-  /\b(?:can|could|would|will)\s+you\s+not\s+(?:remind|schedule|set|wake|alert|ping|nudge|notify|tell|call|text|message)\b/i
+  /\b(?:can|could|would|will)\s+you\s+(?:(?:please|just)\s+)?not\s+(?:remind|schedule|set|wake|alert|ping|nudge|notify|tell|call|text|message)\b/i
 
 const DOUBLE_NEGATION_RE =
   /\bnot\s+that\b|\b(?:can'?t|cannot|wouldn'?t|won'?t)\s+say\b|\b(?:don'?t|do\s+not|never|won'?t)\s+not\b|\bnot\s+(?:that\s+)?(?:don'?t|do\s+not)\b/i
@@ -635,7 +635,7 @@ const TIME_OF_DAY = new Set(['morning', 'afternoon', 'evening', 'night'])
 
 // QA round 6 L-2: self-correction. After a correction marker, the last day named decides the day.
 const CORRECTION_MARKER_RE =
-  /\bactually\b|(?<!\bcan'?t\s)\bwait\b|\bscratch\s+that\b|(?<!\bcan'?t\s)\bmake\s+it\b|\binstead\b(?!\s+of\b)|\bcancel\s+(?:tomorrow|today)\b|\bno\s*,\s*today\b|\?\s*no\b/gi
+  /\bactually\b|\bwait\b(?=\s*[,\u2014\u2013-]?\s*(?:today|tonight|tomorrow|make\s+it)\b)|\bscratch\s+that\b|(?<!\bcan'?t\s)\bmake\s+it\b|\binstead\b(?!\s+of\b)|\bcancel\s+(?:tomorrow|today)\b|\bno\s*,\s*(?=today\b)|\?\s*no\b/gi
 const DAY_WORD_RE = /\b(today|tonight|tomorrow)\b/gi
 
 /** 'tomorrow', 'today', or null when there is no correction marker followed by a day word. */
@@ -658,10 +658,17 @@ function correctedDay(folded: string): 'tomorrow' | 'today' | null {
   return 'tomorrow'
 }
 
+/** QA round 7 I-1: "<day> instead of <day>": the day before "instead of" wins. */
+function insteadOfDay(folded: string): 'tomorrow' | 'today' | null {
+  const m = /\b(today|tonight|tomorrow)\s+instead\s+of\s+(?:today|tonight|tomorrow)\b/i.exec(folded)
+  if (!m) return null
+  return m[1].toLowerCase() === 'tomorrow' ? 'tomorrow' : 'today'
+}
+
 const TOMORROW_WORD_RE = /\btomorrow\b(?!'s\b)/gi
 export function splitExplicitTomorrow(text: string): { tomorrow: boolean; stripped: string; dayAfter?: boolean } {
   const folded = foldMissingApostrophes(foldApostrophes(text))
-  const corrected = correctedDay(folded)
+  const corrected = correctedDay(folded) ?? insteadOfDay(folded)
   if (corrected === 'today') {
     // Keep the original text, as the declined-reminder path does, so "tomorrow" stays in the label.
     return { tomorrow: false, stripped: text }
@@ -718,7 +725,8 @@ export function splitExplicitTomorrow(text: string): { tomorrow: boolean; stripp
  * are read as the existing "at <clock>" / "remind me" forms. Only applied when the text has no "at <clock>".
  */
 function normalizeScheduleOpeners(text: string): string {
-  let t = text.replace(
+  let t = text.replace(/\bwould\s+you\s+mind\s+setting\s+(an?\s+(?:alarm|reminder))\b/i, 'set $1')
+  t = t.replace(
     /\bwould\s+you\s+mind\s+reminding\s+me\b/i,
     (m) => (m[0] === m[0].toUpperCase() ? 'REMIND ME' : m[0][0] === m[0][0].toUpperCase() ? 'Remind me' : 'remind me')
   )
