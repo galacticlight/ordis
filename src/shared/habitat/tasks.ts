@@ -455,10 +455,25 @@ export function isRememberCommand(text: string): boolean {
  * I like tea") have no "remind me" + clock and are unchanged.
  */
 function isIdiomaticForgetReminder(text: string): boolean {
-  const folded = foldApostrophes(text)
+  const folded = foldMissingApostrophes(foldApostrophes(text))
   if (!/\bremind\s+me\b/i.test(folded) || !CLOCK_RE.test(folded)) return false
   if (/\b(?:forget|cancel|delete|remove|clear)\s+(?:the\s+|my\s+|all\s+)?(?:reminders?|timers?|alarms?)\b/i.test(folded)) return false
+  // QA round 5 M-2: "don't forget to not remind me" declines the reminder.
+  if (/\bforget\s+to\s+not\b|\bnot\s+(?:to\s+)?remind\b/i.test(folded)) return false
   return /\b(?:won'?t|will\s+not|don'?t|do\s+not|not)\s+forget\b/i.test(folded)
+}
+
+/** QA round 5, corpus #159: "don't forget to buy milk at 3pm" asks for a reminder at 3pm. */
+function isDontForgetClockReminder(text: string): boolean {
+  const folded = foldMissingApostrophes(foldApostrophes(text))
+  if (!CLOCK_RE.test(folded) && !matchDuration(folded)) return false
+  if (/\bforget\s+to\s+not\b|\bnot\s+(?:to\s+)?remind\b/i.test(folded)) return false
+  return /^\s*(?:please\s+)?(?:don'?t|do\s+not|never)\s+forget\s+to\s+\w/i.test(folded)
+}
+
+/** QA round 5 L-2: "dont", "wont", "cant", "doesnt" read as "don't", "won't", "can't", "doesn't". */
+function foldMissingApostrophes(text: string): string {
+  return text.replace(/\b(don|won|can|doesn)t\b/gi, "$1't")
 }
 
 export function looksLikeSchedule(text: string): boolean {
@@ -471,7 +486,7 @@ export function looksLikeSchedule(text: string): boolean {
     isRenameQuery(text) ||
     isRecallQuery(text) ||
     (isForgetQuery(text) && !isIdiomaticForgetReminder(text)) ||
-    (isRememberCommand(text) && !isIdiomaticForgetReminder(text))
+    (isRememberCommand(text) && !isIdiomaticForgetReminder(text) && !isDontForgetClockReminder(text))
   ) {
     return false
   }
@@ -487,9 +502,7 @@ export function looksLikeSchedule(text: string): boolean {
   if (/^(?:please\s+)?(?:remind me\s+)?at\s+\d/i.test(trimmed)) return true
   // "Don't let me forget to call mom in 30 minutes" — a reminder, not a forget command.
   if (isDontLetMeForget(text) && (matchDuration(text) || CLOCK_RE.test(text))) return true
-  // QA round 4 I-1 (and similar): "I won't forget, remind me at 3pm tomorrow", "don't forget, remind me ...",
-  // "remind me at 3pm tomorrow, don't forget", "remind me at 3pm tomorrow to not forget the keys".
-  if (isIdiomaticForgetReminder(text)) return true
+  if (isDontForgetClockReminder(text)) return true
   // Paraphrase schedules ("ping me in a quarter of an hour", "wake me up at 7am tomorrow", "set an alarm for 6:30am").
   if (isParaphraseSchedule(text) && (matchDuration(text) || CLOCK_RE.test(text))) return true
   return false
@@ -574,7 +587,7 @@ const TOMORROW_NEG_IDIOM_RE =
   /\b(?:can(?:no|')?t|cannot)\s+wait\b|\bno\s+(?:worries|problem|rush|hurry|big\s+deal)\b|\bnot\s+bad\b|\bnever\s+mind\b|\b(?:do\s+not|don'?t|never)\s+let\s+me\s+forget\b|\b(?:do\s+not|don'?t|won'?t|will\s+not)\s+forget\b|\b(?:do\s+not|don'?t)\s+(?:worry|know)\b|\bnot\s+urgent\b|\bwhy\s+not\b|\bisn'?t\s+it\b/gi
 
 /** True when a negation in the sentence (text before "tomorrow", same sentence) governs that "tomorrow". */
-function negationGovernsTomorrow(sentence: string): boolean {
+function negationGovernsTomorrow(sentence: string, question = false): boolean {
   // Directly on "tomorrow", punctuation allowed between: "not tomorrow", "not, tomorrow", "never, tomorrow".
   if (/(?:\b(?:not|never)|n['\u2019]t)\s*[,:]?\s*$/i.test(sentence)) return true
   const parts = sentence.split(/,|\s[\u2014\u2013-]\s|[\u2014\u2013]/)
@@ -586,8 +599,13 @@ function negationGovernsTomorrow(sentence: string): boolean {
     scope = prev
   }
   const cleaned = scope.replace(TOMORROW_NEG_IDIOM_RE, ' ')
+  // QA round 5 (Candidate B): a double negation or a question is not a decline.
+  if (question || DOUBLE_NEGATION_RE.test(sentence)) return false
   return NEG_DECLINES_RE.test(cleaned) || NO_REMINDER_RE.test(cleaned)
 }
+
+const DOUBLE_NEGATION_RE =
+  /\bnot\s+that\b|\b(?:can'?t|cannot|wouldn'?t|won'?t)\s+say\b|\b(?:don'?t|do\s+not|never|won'?t)\s+not\b|\bnot\s+(?:that\s+)?(?:don'?t|do\s+not)\b/i
 
 /** Words before "tomorrow" that make a following noun phrase a label ("about tomorrow show", "my tomorrow show"). */
 const NOUN_CONTEXT_BEFORE = new Set([
@@ -597,7 +615,7 @@ const TIME_OF_DAY = new Set(['morning', 'afternoon', 'evening', 'night'])
 
 const TOMORROW_WORD_RE = /\btomorrow\b(?!'s\b)/gi
 export function splitExplicitTomorrow(text: string): { tomorrow: boolean; stripped: string } {
-  const folded = foldApostrophes(text)
+  const folded = foldMissingApostrophes(foldApostrophes(text))
   let tomorrow = false
   let out = ''
   let last = 0
@@ -615,7 +633,9 @@ export function splitExplicitTomorrow(text: string): { tomorrow: boolean; stripp
     const sentence = before.slice(
       Math.max(before.lastIndexOf('.'), before.lastIndexOf(';'), before.lastIndexOf('!'), before.lastIndexOf('?')) + 1
     )
-    const negatedInClause = negationGovernsTomorrow(sentence)
+    const negatedInClause = negationGovernsTomorrow(sentence, /\?\s*$/.test(folded))
+    // QA round 5 L-1: "skip tomorrow", "hold off on tomorrow", "scratch tomorrow" reject tomorrow as the day.
+    const skipped = /\b(?:skip|scratch|hold\s+off(?:\s+on)?)\s+$/i.test(before)
     // QA L-3 / round 3 L-1: "the tomorrow show", "about tomorrow show", "a tomorrow show" - "tomorrow" modifies the
     // following noun, so it is part of the label. Needs a determiner or "about"/"for" before it and a noun after it.
     const after = folded.slice(i + m[0].length)
@@ -630,7 +650,7 @@ export function splitExplicitTomorrow(text: string): { tomorrow: boolean; stripp
       nextWord !== undefined && TIME_OF_DAY.has(nextWord) && /^\s+[a-z]/i.test(afterNext) && !/^\s+(?:please|thanks|ok|okay)\b/i.test(afterNext)
     const nounModifier =
       nounContext && nextWord !== undefined && (!NOT_A_MODIFIED_NOUN.has(nextWord) || timeWordThenNoun)
-    if (dayAfter || negated || negatedInClause || nounModifier) continue
+    if (dayAfter || negated || negatedInClause || nounModifier || skipped) continue
     tomorrow = true
     out += folded.slice(last, i) + ' '
     last = i + m[0].length

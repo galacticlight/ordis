@@ -8,7 +8,7 @@ import { parseSchedule } from '@shared/habitat/tasks'
 const NOW_10AM = Date.parse('2026-06-15T10:00:00-07:00')
 const TODAY_START = Date.parse('2026-06-15T00:00:00-07:00')
 
-type Case = { text: string; day: 'today' | 'tomorrow' | null; label: string | null; category: string; unsure?: boolean }
+type Case = { text: string; day: 'today' | 'tomorrow' | 'not-tomorrow' | null; label: string | null; category: string; unsure?: boolean }
 const corpus = JSON.parse(readFileSync(join(__dirname, 'fixtures', 'routerTomorrowCorpus.json'), 'utf8')) as {
   cases: Case[]
 }
@@ -33,7 +33,9 @@ describe('router "tomorrow" labelled corpus (QA round 4)', () => {
         return
       }
       expect(p, 'scheduled').not.toBeNull()
-      expect(dayOf(p!.dueAt)).toBe(c.day)
+      // QA round 5 #5: "the day after tomorrow" means +2 days, which the router cannot express; only "not tomorrow".
+      if (c.day === 'not-tomorrow') expect(dayOf(p!.dueAt)).not.toBe('tomorrow')
+      else expect(dayOf(p!.dueAt)).toBe(c.day)
       expect(p!.prompt).toBe(c.label ?? '')
     })
   }

@@ -27,9 +27,10 @@
   },
   {
    "text": "remind me at 3pm the day after tomorrow to call",
-   "day": "today",
+   "day": "not-tomorrow",
    "label": "call",
-   "category": "qa-r1"
+   "category": "qa-r1",
+   "knownUnsupported": "means +2 days (day after tomorrow); router cannot express +2, falls back to today"
   },
   {
    "text": "remind me at 3pm tomorrow for tomorrow's meeting",
@@ -959,10 +960,9 @@
   },
   {
    "text": "don't forget to buy milk at 3pm",
-   "day": null,
-   "label": null,
-   "category": "forget guard",
-   "unsure": true
+   "day": "today",
+   "label": "buy milk",
+   "category": "forget guard"
   },
   {
    "text": "remind me at 3pm, not — tomorrow",
