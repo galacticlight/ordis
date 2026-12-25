@@ -28,6 +28,15 @@ export const LOCAL_PROBE_TIMEOUT_MS = 400
 /** Budget for the first streamed token from the local model before falling back (covers prompt eval). */
 export const LOCAL_FIRST_TOKEN_TIMEOUT_MS = 15000
 
+/**
+ * Backends whose streamed /v1/chat/completions returns per-token logprobs (viz only).
+ * llama.cpp: yes, except with tools + stream (tools/server/server-common.cpp:1756-1763).
+ * Ollama: no ("Logprobs" unchecked in docs/api/openai-compatibility.mdx). MLX-LM: not verified, so off.
+ */
+export function supportsTokenLogprobs(backend: LocalBackend): boolean {
+  return backend === 'llamacpp'
+}
+
 export function isLocalBackend(value: unknown): value is LocalBackend {
   return value === 'llamacpp' || value === 'mlx' || value === 'ollama'
 }

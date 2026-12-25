@@ -1,0 +1,1148 @@
+{
+ "about": "Labelled router 'tomorrow' corpus (OAEL-8 QA round 4). Expected values are what a user means, not any revision's output. Clock 2026-06-15 10:00 America/Los_Angeles. day: today = 2026-06-15, tomorrow = 2026-06-16, null = parseSchedule returns null. label: parseSchedule prompt, null when nothing is scheduled. unsure: true marks an expected value the author is less sure about.",
+ "cases": [
+  {
+   "text": "remind me at 3pm about tomorrow's meeting",
+   "day": "today",
+   "label": "about tomorrow's meeting",
+   "category": "qa-r1"
+  },
+  {
+   "text": "remind me at 3pm about tomorrow’s meeting",
+   "day": "today",
+   "label": "about tomorrow's meeting",
+   "category": "qa-r1"
+  },
+  {
+   "text": "remind me at 3pm about tomorrow’s paper",
+   "day": "today",
+   "label": "about tomorrow's paper",
+   "category": "qa-r1"
+  },
+  {
+   "text": "remind me at 3pm not tomorrow but today",
+   "day": "today",
+   "label": "not tomorrow but today",
+   "category": "qa-r1"
+  },
+  {
+   "text": "remind me at 3pm the day after tomorrow to call",
+   "day": "day+2",
+   "label": "call",
+   "category": "qa-r1"
+  },
+  {
+   "text": "remind me at 3pm tomorrow for tomorrow's meeting",
+   "day": "tomorrow",
+   "label": "tomorrow's meeting",
+   "category": "qa-r1"
+  },
+  {
+   "text": "remind me at 3pm about tomorrow's agenda",
+   "day": "today",
+   "label": "about tomorrow's agenda",
+   "category": "qa-r4"
+  },
+  {
+   "text": "remind me at 3pm about tomorrow's show",
+   "day": "today",
+   "label": "about tomorrow's show",
+   "category": "qa-r4"
+  },
+  {
+   "text": "remind me at 3pm for tomorrow's meeting",
+   "day": "today",
+   "label": "tomorrow's meeting",
+   "category": "probe"
+  },
+  {
+   "text": "remind me at 3pm about the tomorrow show",
+   "day": "today",
+   "label": "about the tomorrow show",
+   "category": "qa-r2"
+  },
+  {
+   "text": "remind me at 3pm for the tomorrow show",
+   "day": "today",
+   "label": "the tomorrow show",
+   "category": "qa-r2"
+  },
+  {
+   "text": "remind me at 3pm the tomorrow show",
+   "day": "today",
+   "label": "the tomorrow show",
+   "category": "qa-r2"
+  },
+  {
+   "text": "remind me at 3pm about the Tomorrow Show",
+   "day": "today",
+   "label": "about the Tomorrow Show",
+   "category": "qa-r2"
+  },
+  {
+   "text": "remind me at 3pm about the tomorrow show.",
+   "day": "today",
+   "label": "about the tomorrow show",
+   "category": "qa-r2"
+  },
+  {
+   "text": "remind me at 3pm about the tomorrow agenda",
+   "day": "today",
+   "label": "about the tomorrow agenda",
+   "category": "qa-r4"
+  },
+  {
+   "text": "remind me at 3pm don't remind me tomorrow",
+   "day": "today",
+   "label": "don't remind me tomorrow",
+   "category": "qa-r2"
+  },
+  {
+   "text": "remind me at 3pm don't schedule it tomorrow",
+   "day": "today",
+   "label": "don't schedule it tomorrow",
+   "category": "qa-r2"
+  },
+  {
+   "text": "remind me at 3pm, not, tomorrow",
+   "day": "today",
+   "label": ", not, tomorrow",
+   "category": "qa-r2"
+  },
+  {
+   "text": "do not remind me at 3pm tomorrow",
+   "day": "today",
+   "label": "do not remind me tomorrow",
+   "category": "qa-r2"
+  },
+  {
+   "text": "remind me at 3pm, never, tomorrow",
+   "day": "today",
+   "label": ", never, tomorrow",
+   "category": "probe"
+  },
+  {
+   "text": "remind me at 3pm never tomorrow",
+   "day": "today",
+   "label": "never tomorrow",
+   "category": "probe"
+  },
+  {
+   "text": "remind me at 3pm not tomorrow",
+   "day": "today",
+   "label": "not tomorrow",
+   "category": "qa-r4"
+  },
+  {
+   "text": "I can't wait, remind me at 3pm tomorrow",
+   "day": "tomorrow",
+   "label": "I can't wait, remind me",
+   "category": "qa-r3"
+  },
+  {
+   "text": "no worries, remind me at 3pm tomorrow",
+   "day": "tomorrow",
+   "label": "no worries, remind me",
+   "category": "qa-r3"
+  },
+  {
+   "text": "no problem, remind me at 3pm tomorrow",
+   "day": "tomorrow",
+   "label": "no problem, remind me",
+   "category": "qa-r3"
+  },
+  {
+   "text": "remind me at 3pm no, tomorrow is fine",
+   "day": "tomorrow",
+   "label": "no, is fine",
+   "category": "qa-r3"
+  },
+  {
+   "text": "no rush, remind me at 3pm tomorrow",
+   "day": "tomorrow",
+   "label": "no rush, remind me",
+   "category": "probe"
+  },
+  {
+   "text": "not bad, remind me at 3pm tomorrow",
+   "day": "tomorrow",
+   "label": "not bad, remind me",
+   "category": "probe"
+  },
+  {
+   "text": "I can't wait remind me at 3pm tomorrow",
+   "day": "tomorrow",
+   "label": "I can't wait remind me",
+   "category": "probe"
+  },
+  {
+   "text": "no worries remind me at 3pm tomorrow",
+   "day": "tomorrow",
+   "label": "no worries remind me",
+   "category": "probe"
+  },
+  {
+   "text": "no, remind me at 3pm tomorrow",
+   "day": "tomorrow",
+   "label": "no, remind me",
+   "category": "probe"
+  },
+  {
+   "text": "actually no, remind me at 3pm tomorrow",
+   "day": "tomorrow",
+   "label": "actually no, remind me",
+   "category": "probe"
+  },
+  {
+   "text": "cannot attend, remind me at 3pm tomorrow",
+   "day": "tomorrow",
+   "label": "cannot attend, remind me",
+   "category": "qa-r3"
+  },
+  {
+   "text": "nothing urgent, remind me at 3pm tomorrow",
+   "day": "tomorrow",
+   "label": "nothing urgent, remind me",
+   "category": "qa-r3"
+  },
+  {
+   "text": "know what, remind me at 3pm tomorrow",
+   "day": "tomorrow",
+   "label": "know what, remind me",
+   "category": "qa-r3"
+  },
+  {
+   "text": "no problem at all, remind me at 3pm tomorrow",
+   "day": "tomorrow",
+   "label": "no problem at all, remind me",
+   "category": "qa-r4"
+  },
+  {
+   "text": "nope, remind me at 3pm tomorrow",
+   "day": "tomorrow",
+   "label": "nope, remind me",
+   "category": "qa-r4"
+  },
+  {
+   "text": "nah, remind me at 3pm tomorrow",
+   "day": "tomorrow",
+   "label": "nah, remind me",
+   "category": "qa-r4"
+  },
+  {
+   "text": "not now, remind me at 3pm tomorrow",
+   "day": "tomorrow",
+   "label": "not now, remind me",
+   "category": "qa-r4"
+  },
+  {
+   "text": "why not, remind me at 3pm tomorrow",
+   "day": "tomorrow",
+   "label": "why not, remind me",
+   "category": "qa-r4"
+  },
+  {
+   "text": "isn't it fine, remind me at 3pm tomorrow",
+   "day": "tomorrow",
+   "label": "isn't it fine, remind me",
+   "category": "qa-r4"
+  },
+  {
+   "text": "no thanks, remind me at 3pm tomorrow",
+   "day": "tomorrow",
+   "label": "no thanks, remind me",
+   "category": "qa-r4"
+  },
+  {
+   "text": "I can't make it today, remind me at 3pm tomorrow",
+   "day": "tomorrow",
+   "label": "I can't make it today, remind me",
+   "category": "qa-r4"
+  },
+  {
+   "text": "don't worry, remind me at 3pm tomorrow",
+   "day": "tomorrow",
+   "label": "don't worry, remind me",
+   "category": "qa-r4"
+  },
+  {
+   "text": "no big deal, remind me at 3pm tomorrow",
+   "day": "tomorrow",
+   "label": "no big deal, remind me",
+   "category": "qa-r4"
+  },
+  {
+   "text": "never mind the meeting, remind me at 3pm tomorrow",
+   "day": "tomorrow",
+   "label": "never mind the meeting, remind me",
+   "category": "qa-r3"
+  },
+  {
+   "text": "never mind, remind me at 3pm tomorrow",
+   "day": "tomorrow",
+   "label": "never mind, remind me",
+   "category": "probe"
+  },
+  {
+   "text": "it's not urgent, remind me at 3pm tomorrow",
+   "day": "tomorrow",
+   "label": "it's not urgent, remind me",
+   "category": "r4-req"
+  },
+  {
+   "text": "I don't know, remind me at 3pm tomorrow",
+   "day": "tomorrow",
+   "label": "I don't know, remind me",
+   "category": "r4-req"
+  },
+  {
+   "text": "I don't know remind me at 3pm tomorrow",
+   "day": "tomorrow",
+   "label": "I don't know remind me",
+   "category": "r4-req"
+  },
+  {
+   "text": "it's not urgent remind me at 3pm tomorrow",
+   "day": "tomorrow",
+   "label": "it's not urgent remind me",
+   "category": "r4-req"
+  },
+  {
+   "text": "remind me at 3pm tomorrow, no worries",
+   "day": "tomorrow",
+   "label": ", no worries",
+   "category": "qa-r4 L-1"
+  },
+  {
+   "text": "remind me at 3pm tomorrow. no rush",
+   "day": "tomorrow",
+   "label": ". no rush",
+   "category": "qa-r3"
+  },
+  {
+   "text": "remind me at 3pm tomorrow, not today",
+   "day": "tomorrow",
+   "label": ", not today",
+   "category": "qa-r3"
+  },
+  {
+   "text": "remind me at 3pm tomorrow, no",
+   "day": "tomorrow",
+   "label": ", no",
+   "category": "qa-r3"
+  },
+  {
+   "text": "remind me at 3pm tomorrow; nothing else",
+   "day": "tomorrow",
+   "label": "; nothing else",
+   "category": "qa-r3"
+  },
+  {
+   "text": "remind me at 3pm tomorrow, don't forget",
+   "day": "tomorrow",
+   "label": ", don't forget",
+   "category": "qa-r4"
+  },
+  {
+   "text": "remind me at 3pm no — tomorrow",
+   "day": "tomorrow",
+   "label": "no —",
+   "category": "r4-req",
+   "unsure": true
+  },
+  {
+   "text": "remind me at 3pm no - tomorrow",
+   "day": "tomorrow",
+   "label": "no -",
+   "category": "r4-req",
+   "unsure": true
+  },
+  {
+   "text": "remind me at 3pm, don't do it tomorrow",
+   "day": "today",
+   "label": ", don't do it tomorrow",
+   "category": "qa-r4 M-1"
+  },
+  {
+   "text": "remind me at 3pm don't do it tomorrow",
+   "day": "today",
+   "label": "don't do it tomorrow",
+   "category": "qa-r4 M-1"
+  },
+  {
+   "text": "I don't want a reminder at 3pm tomorrow",
+   "day": "today",
+   "label": "I don't want a reminder tomorrow",
+   "category": "qa-r4 M-1"
+  },
+  {
+   "text": "I don't need a reminder at 3pm tomorrow",
+   "day": "today",
+   "label": "I don't need a reminder tomorrow",
+   "category": "qa-r4 M-1"
+  },
+  {
+   "text": "no need to remind me at 3pm tomorrow",
+   "day": "today",
+   "label": "remind me tomorrow",
+   "category": "qa-r4 M-1"
+  },
+  {
+   "text": "I won't need a reminder at 3pm tomorrow",
+   "day": "today",
+   "label": "I won't need a reminder tomorrow",
+   "category": "r4-req"
+  },
+  {
+   "text": "please don't remind me at 3pm tomorrow",
+   "day": "today",
+   "label": "don't remind me tomorrow",
+   "category": "qa-r4"
+  },
+  {
+   "text": "don't ever remind me at 3pm tomorrow",
+   "day": "today",
+   "label": "don't ever remind me tomorrow",
+   "category": "qa-r4"
+  },
+  {
+   "text": "never remind me at 3pm tomorrow",
+   "day": "today",
+   "label": "never remind me tomorrow",
+   "category": "qa-r4"
+  },
+  {
+   "text": "don't remind me at 3pm tomorrow",
+   "day": "today",
+   "label": "don't remind me tomorrow",
+   "category": "qa-r4"
+  },
+  {
+   "text": "no reminder at 3pm tomorrow",
+   "day": "today",
+   "label": "no reminder tomorrow",
+   "category": "r4-req"
+  },
+  {
+   "text": "no, not tomorrow, remind me at 3pm",
+   "day": "today",
+   "label": "no, not tomorrow, remind me",
+   "category": "qa-r4"
+  },
+  {
+   "text": "no, don't remind me at 3pm tomorrow",
+   "day": "today",
+   "label": "no, don't remind me tomorrow",
+   "category": "qa-r4"
+  },
+  {
+   "text": "won't remind me at 3pm tomorrow",
+   "day": "today",
+   "label": "won't remind me tomorrow",
+   "category": "r4-req"
+  },
+  {
+   "text": "do not schedule it at 3pm tomorrow",
+   "day": null,
+   "label": null,
+   "category": "qa-r4"
+  },
+  {
+   "text": "never schedule it at 3pm tomorrow",
+   "day": null,
+   "label": null,
+   "category": "qa-r4"
+  },
+  {
+   "text": "don't wake me at 7am tomorrow",
+   "day": null,
+   "label": null,
+   "category": "qa-r4"
+  },
+  {
+   "text": "don't set an alarm at 7am tomorrow",
+   "day": null,
+   "label": null,
+   "category": "qa-r4"
+  },
+  {
+   "text": "don't ping me at 3pm tomorrow",
+   "day": null,
+   "label": null,
+   "category": "qa-r4"
+  },
+  {
+   "text": "don't call me at 3pm tomorrow",
+   "day": null,
+   "label": null,
+   "category": "qa-r4"
+  },
+  {
+   "text": "don't text me at 3pm tomorrow",
+   "day": null,
+   "label": null,
+   "category": "qa-r4"
+  },
+  {
+   "text": "don't bother me at 3pm tomorrow",
+   "day": null,
+   "label": null,
+   "category": "qa-r4"
+  },
+  {
+   "text": "don't message me at 3pm tomorrow",
+   "day": null,
+   "label": null,
+   "category": "qa-r4"
+  },
+  {
+   "text": "don't disturb me at 3pm tomorrow",
+   "day": null,
+   "label": null,
+   "category": "qa-r4"
+  },
+  {
+   "text": "I don't want to be reminded at 3pm tomorrow",
+   "day": null,
+   "label": null,
+   "category": "r4-req"
+  },
+  {
+   "text": "no need for a reminder at 3pm tomorrow",
+   "day": "today",
+   "label": "no need for a reminder tomorrow",
+   "category": "r4-req"
+  },
+  {
+   "text": "please don't schedule it at 3pm tomorrow",
+   "day": null,
+   "label": null,
+   "category": "r4-req"
+  },
+  {
+   "text": "don't let me forget to call mom at 3pm tomorrow",
+   "day": "tomorrow",
+   "label": "call mom",
+   "category": "idiom"
+  },
+  {
+   "text": "don't let me forget to remind me at 3pm tomorrow",
+   "day": "tomorrow",
+   "label": "remind me",
+   "category": "idiom"
+  },
+  {
+   "text": "don't forget to remind me at 3pm tomorrow",
+   "day": "tomorrow",
+   "label": "remind me",
+   "category": "idiom"
+  },
+  {
+   "text": "I won't forget, remind me at 3pm tomorrow",
+   "day": "tomorrow",
+   "label": "I won't forget, remind me",
+   "category": "qa-r4 I-1"
+  },
+  {
+   "text": "don't forget, remind me at 3pm tomorrow",
+   "day": "tomorrow",
+   "label": "don't forget, remind me",
+   "category": "qa-r4 I-1"
+  },
+  {
+   "text": "remind me at 3pm about tomorrow show",
+   "day": "today",
+   "label": "about tomorrow show",
+   "category": "qa-r3"
+  },
+  {
+   "text": "remind me at 3pm about a tomorrow show",
+   "day": "today",
+   "label": "about a tomorrow show",
+   "category": "qa-r3"
+  },
+  {
+   "text": "remind me at 3pm about my tomorrow show",
+   "day": "today",
+   "label": "about my tomorrow show",
+   "category": "qa-r3"
+  },
+  {
+   "text": "remind me at 3pm about this tomorrow show",
+   "day": "today",
+   "label": "about this tomorrow show",
+   "category": "qa-r3"
+  },
+  {
+   "text": "remind me at 3pm about that tomorrow show",
+   "day": "today",
+   "label": "tomorrow show",
+   "category": "qa-r3"
+  },
+  {
+   "text": "remind me at 3pm about an tomorrow event",
+   "day": "today",
+   "label": "about an tomorrow event",
+   "category": "qa-r3"
+  },
+  {
+   "text": "remind me at 3pm about tomorrow agenda",
+   "day": "today",
+   "label": "about tomorrow agenda",
+   "category": "qa-r4"
+  },
+  {
+   "text": "remind me at 3pm about tomorrow news",
+   "day": "today",
+   "label": "about tomorrow news",
+   "category": "qa-r4"
+  },
+  {
+   "text": "remind me at 3pm your tomorrow show",
+   "day": "today",
+   "label": "your tomorrow show",
+   "category": "qa-r4"
+  },
+  {
+   "text": "remind me at 3pm for tomorrow show",
+   "day": "today",
+   "label": "tomorrow show",
+   "category": "probe"
+  },
+  {
+   "text": "remind me at 3pm tomorrow show",
+   "day": "today",
+   "label": "tomorrow show",
+   "category": "qa-r4 I-2"
+  },
+  {
+   "text": "remind me at 3pm about the tomorrowland festival",
+   "day": "today",
+   "label": "about the tomorrowland festival",
+   "category": "probe"
+  },
+  {
+   "text": "remind me at 3pm about tomorrow morning meeting",
+   "day": "today",
+   "label": "about tomorrow morning meeting",
+   "category": "qa-r3",
+   "unsure": true
+  },
+  {
+   "text": "remind me at 3pm about tomorrow evening plans",
+   "day": "today",
+   "label": "about tomorrow evening plans",
+   "category": "qa-r4",
+   "unsure": true
+  },
+  {
+   "text": "remind me at 3pm about the tomorrow morning show",
+   "day": "today",
+   "label": "about the tomorrow morning show",
+   "category": "qa-r3",
+   "unsure": true
+  },
+  {
+   "text": "remind me about tomorrow",
+   "day": null,
+   "label": null,
+   "category": "keep"
+  },
+  {
+   "text": "remind me tomorrow about the show",
+   "day": null,
+   "label": null,
+   "category": "keep"
+  },
+  {
+   "text": "remind me at 3pm about tomorrow",
+   "day": "tomorrow",
+   "label": "about",
+   "category": "keep"
+  },
+  {
+   "text": "remind me at 3pm tomorrow about the show",
+   "day": "tomorrow",
+   "label": "about the show",
+   "category": "keep"
+  },
+  {
+   "text": "remind me at 3pm about the tomorrow",
+   "day": "tomorrow",
+   "label": "about the",
+   "category": "qa-r3",
+   "unsure": true
+  },
+  {
+   "text": "remind me at 3pm tomorrow morning",
+   "day": "tomorrow",
+   "label": "morning",
+   "category": "8a"
+  },
+  {
+   "text": "remind me at 9am tomorrow morning",
+   "day": "tomorrow",
+   "label": "morning",
+   "category": "8a"
+  },
+  {
+   "text": "remind me at 3pm tomorrow evening",
+   "day": "tomorrow",
+   "label": "evening",
+   "category": "qa-r4"
+  },
+  {
+   "text": "remind me at 3pm tomorrow night",
+   "day": "tomorrow",
+   "label": "night",
+   "category": "qa-r4"
+  },
+  {
+   "text": "remind me at 3pm tomorrow afternoon",
+   "day": "tomorrow",
+   "label": "afternoon",
+   "category": "qa-r4"
+  },
+  {
+   "text": "remind me at 3pm tomorrow at the latest",
+   "day": "tomorrow",
+   "label": "the latest",
+   "category": "qa-r4"
+  },
+  {
+   "text": "remind me at 3pm tomorrow or friday",
+   "day": "tomorrow",
+   "label": "or friday",
+   "category": "qa-r4"
+  },
+  {
+   "text": "remind me at 3pm tomorrow if possible",
+   "day": "tomorrow",
+   "label": "if possible",
+   "category": "qa-r4"
+  },
+  {
+   "text": "remind me at 3pm tomorrow ok",
+   "day": "tomorrow",
+   "label": "ok",
+   "category": "qa-r4"
+  },
+  {
+   "text": "remind me at 3pm tomorrow please",
+   "day": "tomorrow",
+   "label": "please",
+   "category": "8a"
+  },
+  {
+   "text": "set an alarm for tomorrow at 7am please",
+   "day": "tomorrow",
+   "label": "please",
+   "category": "probe"
+  },
+  {
+   "text": "remind me at 3pm tomorrow to call mom",
+   "day": "tomorrow",
+   "label": "call mom",
+   "category": "8a"
+  },
+  {
+   "text": "remind me to call mom at 3pm tomorrow",
+   "day": "tomorrow",
+   "label": "call mom",
+   "category": "8a"
+  },
+  {
+   "text": "remind me tomorrow to call mom at 3pm",
+   "day": "tomorrow",
+   "label": "call mom",
+   "category": "8a"
+  },
+  {
+   "text": "remind me at 3pm tomorrow",
+   "day": "tomorrow",
+   "label": null,
+   "category": "8a"
+  },
+  {
+   "text": "remind me tomorrow at 3pm",
+   "day": "tomorrow",
+   "label": null,
+   "category": "8a"
+  },
+  {
+   "text": "wake me up at 7am tomorrow",
+   "day": "tomorrow",
+   "label": null,
+   "category": "8a"
+  },
+  {
+   "text": "wake me tomorrow at 7am",
+   "day": "tomorrow",
+   "label": null,
+   "category": "8a"
+  },
+  {
+   "text": "set an alarm for tomorrow at 7am",
+   "day": "tomorrow",
+   "label": null,
+   "category": "8a"
+  },
+  {
+   "text": "hey Ordis, set an alarm at 6:30am tomorrow",
+   "day": "tomorrow",
+   "label": null,
+   "category": "8a"
+  },
+  {
+   "text": "set a timer for tomorrow at 9am",
+   "day": "tomorrow",
+   "label": null,
+   "category": "8a"
+  },
+  {
+   "text": "REMIND ME AT 3PM TOMORROW",
+   "day": "tomorrow",
+   "label": null,
+   "category": "8a"
+  },
+  {
+   "text": "remind me at 3pm tomorrow.",
+   "day": "tomorrow",
+   "label": null,
+   "category": "8a"
+  },
+  {
+   "text": "remind me at 3pm tomorrow tomorrow",
+   "day": "tomorrow",
+   "label": "tomorrow",
+   "category": "8a"
+  },
+  {
+   "text": "remind me at 3pm tomorrow, not friday",
+   "day": "tomorrow",
+   "label": ", not friday",
+   "category": "8a"
+  },
+  {
+   "text": "remind me at 3pm tomorrow about the meeting",
+   "day": "tomorrow",
+   "label": "about the meeting",
+   "category": "8a"
+  },
+  {
+   "text": "wake me up tomorrow at 7am",
+   "day": "tomorrow",
+   "label": null,
+   "category": "8a"
+  },
+  {
+   "text": "alert me at 3pm tomorrow",
+   "day": "tomorrow",
+   "label": null,
+   "category": "8a"
+  },
+  {
+   "text": "tomorrow at 3pm remind me",
+   "day": "tomorrow",
+   "label": null,
+   "category": "qa-r4"
+  },
+  {
+   "text": "remind me at 3pm, tomorrow not today",
+   "day": "tomorrow",
+   "label": ", not today",
+   "category": "qa-r4"
+  },
+  {
+   "text": "remind me at 3pm, tomorrow, not today",
+   "day": "tomorrow",
+   "label": ", , not today",
+   "category": "qa-r4",
+   "unsure": true
+  },
+  {
+   "text": "remind me at 3pm tomorrow is fine",
+   "day": "tomorrow",
+   "label": "is fine",
+   "category": "qa-r4"
+  },
+  {
+   "text": "remind me at 3pm tomorrow call mom",
+   "day": "tomorrow",
+   "label": "call mom",
+   "category": "r4 I-2 guard"
+  },
+  {
+   "text": "remind me at 3pm tomorrow to not forget the keys",
+   "day": "tomorrow",
+   "label": "not forget the keys",
+   "category": "pre-existing",
+   "unsure": true
+  },
+  {
+   "text": "tomorrow",
+   "day": null,
+   "label": null,
+   "category": "no clock"
+  },
+  {
+   "text": "tomorrow morning",
+   "day": null,
+   "label": null,
+   "category": "no clock"
+  },
+  {
+   "text": "what's on tomorrow",
+   "day": null,
+   "label": null,
+   "category": "no clock"
+  },
+  {
+   "text": "what is on tomorrow",
+   "day": null,
+   "label": null,
+   "category": "no clock"
+  },
+  {
+   "text": "remind me tomorrow",
+   "day": null,
+   "label": null,
+   "category": "no clock"
+  },
+  {
+   "text": "wake me tomorrow at 7",
+   "day": null,
+   "label": null,
+   "category": "no clock"
+  },
+  {
+   "text": "the day after tomorrow",
+   "day": null,
+   "label": null,
+   "category": "no clock"
+  },
+  {
+   "text": "don't remind me, tomorrow",
+   "day": null,
+   "label": null,
+   "category": "no clock"
+  },
+  {
+   "text": "nope, not tomorrow",
+   "day": null,
+   "label": null,
+   "category": "no clock"
+  },
+  {
+   "text": "don't do it tomorrow",
+   "day": null,
+   "label": null,
+   "category": "no clock"
+  },
+  {
+   "text": "tomorrow at 3pm",
+   "day": null,
+   "label": null,
+   "category": "no opener"
+  },
+  {
+   "text": "don't forget that I like tea",
+   "day": null,
+   "label": null,
+   "category": "forget guard"
+  },
+  {
+   "text": "forget that I like oolong tea",
+   "day": null,
+   "label": null,
+   "category": "forget guard"
+  },
+  {
+   "text": "don't forget to buy milk at 3pm",
+   "day": "today",
+   "label": "buy milk",
+   "category": "forget guard"
+  },
+  {
+   "text": "remind me at 3pm, not — tomorrow",
+   "day": "today",
+   "label": ", not — tomorrow",
+   "category": "r4-req",
+   "unsure": true
+  },
+  {
+   "text": "would you not remind me at 5pm tomorrow?",
+   "day": "today",
+   "label": "not remind me tomorrow?",
+   "category": "r6 L-1"
+  },
+  {
+   "text": "will you not remind me at 2pm tomorrow?",
+   "day": "today",
+   "label": "not remind me tomorrow?",
+   "category": "r6 L-1"
+  },
+  {
+   "text": "could you not remind me tomorrow at 6pm?",
+   "day": "today",
+   "label": "not remind me tomorrow ?",
+   "category": "r6 L-1"
+  },
+  {
+   "text": "shouldn't you remind me tomorrow at 5pm?",
+   "day": "tomorrow",
+   "label": "shouldn't you remind me ?",
+   "category": "r6 L-1"
+  },
+  {
+   "text": "do you not want to remind me tomorrow at 6pm?",
+   "day": "tomorrow",
+   "label": "remind me ?",
+   "category": "r6 L-1"
+  },
+  {
+   "text": "why not remind me tomorrow at 2pm?",
+   "day": "tomorrow",
+   "label": "why not remind me ?",
+   "category": "r6 L-1"
+  },
+  {
+   "text": "can you remind me at 5pm tomorrow?",
+   "day": "tomorrow",
+   "label": "?",
+   "category": "r6 L-1"
+  },
+  {
+   "text": "remind me at 5pm tomorrow, actually today",
+   "day": "today",
+   "label": "tomorrow, actually today",
+   "category": "r6 L-2"
+  },
+  {
+   "text": "remind me at 2pm tomorrow. wait, today",
+   "day": "today",
+   "label": "tomorrow. wait, today",
+   "category": "r6 L-2"
+  },
+  {
+   "text": "remind me at 5pm tomorrow, make it today",
+   "day": "today",
+   "label": "tomorrow, make it today",
+   "category": "r6 L-2"
+  },
+  {
+   "text": "remind me at 2pm tomorrow, today instead",
+   "day": "today",
+   "label": "tomorrow, today instead",
+   "category": "r6 L-2"
+  },
+  {
+   "text": "cancel tomorrow and remind me at 6pm today",
+   "day": "today",
+   "label": "cancel tomorrow and remind me today",
+   "category": "r6 L-2"
+  },
+  {
+   "text": "remind me at 5pm tomorrow? no, today please",
+   "day": "today",
+   "label": "tomorrow? no, today please",
+   "category": "r6 L-2"
+  },
+  {
+   "text": "remind me at 2pm today. actually, tomorrow",
+   "day": "tomorrow",
+   "label": "today. actually",
+   "category": "r6 L-2"
+  },
+  {
+   "text": "remind me at 6pm today, wait, make it tomorrow",
+   "day": "tomorrow",
+   "label": "today, wait, make it",
+   "category": "r6 L-2"
+  },
+  {
+   "text": "remind me at 2pm today, tomorrow instead",
+   "day": "tomorrow",
+   "label": "today, instead",
+   "category": "r6 L-2"
+  },
+  {
+   "text": "wake me at 6am the day after tomorrow",
+   "day": "day+2",
+   "label": "the day after tomorrow",
+   "category": "r6 I-1"
+  },
+  {
+   "text": "remind me the day after tomorrow at 8am to water the plants",
+   "day": "day+2",
+   "label": "water the plants",
+   "category": "r6 I-1"
+  },
+  {
+   "text": "alert me at 2pm the day after tomorrow",
+   "day": "day+2",
+   "label": "the day after tomorrow",
+   "category": "r6 I-1"
+  },
+  {
+   "text": "set an alarm for 7am tomorrow",
+   "day": "tomorrow",
+   "label": "",
+   "category": "r6 I-2"
+  },
+  {
+   "text": "set a reminder for 5pm tomorrow",
+   "day": "tomorrow",
+   "label": "",
+   "category": "r6 I-2"
+  },
+  {
+   "text": "would you mind reminding me at 2pm tomorrow?",
+   "day": "tomorrow",
+   "label": "?",
+   "category": "r6 I-2"
+  },
+  {
+   "text": "please set an alarm for 9pm tomorrow",
+   "day": "tomorrow",
+   "label": "",
+   "category": "r6 I-2"
+  },
+  {
+   "text": "remind me at 6pm tomorrow, I can wait until today is over",
+   "day": "tomorrow",
+   "label": ", I can wait until today is over",
+   "category": "r7 L-1"
+  },
+  {
+   "text": "remind me at 6pm tomorrow, no, today works",
+   "day": "today",
+   "label": "tomorrow, no, today works",
+   "category": "r7 L-2"
+  },
+  {
+   "text": "can you just not remind me at 5pm tomorrow?",
+   "day": "today",
+   "label": "just not remind me tomorrow?",
+   "category": "r7 L-3"
+  },
+  {
+   "text": "will you please not remind me tomorrow at 2pm?",
+   "day": "today",
+   "label": "not remind me tomorrow ?",
+   "category": "r7 L-3"
+  },
+  {
+   "text": "remind me at 6pm today instead of tomorrow",
+   "day": "today",
+   "label": "today instead of tomorrow",
+   "category": "r7 I-1"
+  },
+  {
+   "text": "would you mind setting a reminder for 5pm tomorrow?",
+   "day": "tomorrow",
+   "label": "?",
+   "category": "r7 I-1"
+  }
+ ]
+}

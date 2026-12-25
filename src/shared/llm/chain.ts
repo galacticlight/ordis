@@ -18,13 +18,15 @@ import {
   isLoopbackUrl,
   probeLocal,
   resolveLocalBaseUrl,
-  type LocalBackend
+  type LocalBackend,
+  supportsTokenLogprobs
 } from './localEndpoint'
 
 export { isLoopback } from './localEndpoint'
 export { LOCAL_REDIRECT_BLOCKED, LOCAL_REDIRECT_ERROR, isRedirectFailure } from './fetchGuard'
 import { checkApiBaseUrl } from './apiBaseUrl'
 import { messagesForTier } from './localOnly'
+import { VIZ_TOP_LOGPROBS, type TokenEntropy } from './tokenEntropy'
 import { DEFAULT_LOCAL_PROFILE, LOCAL_PROFILES, parseTokenCap, profileMaxTokens, thinkingOffBody, tokenCapFromEnv, type LocalProfileId } from './localProfiles'
 
 export type ProviderTier = 'local' | 'harbor' | 'offline'
@@ -107,6 +109,13 @@ export interface ChainOptions {
   stream?: ChainStream
   /** Overrides the profile cap (and ORDIS_MAX_TOKENS) for this turn. */
   maxTokens?: number
+  /**
+   * Neural Context Visualizer opt-in (default off). Only when true, and only on the local llama.cpp tier,
+   * the request adds logprobs/top_logprobs (never Harbor, Ollama or MLX; never with tools).
+   */
+  vizEnabled?: boolean
+  /** Per-token entropy sink for the viz tap; called only when vizEnabled took effect. */
+  onTokenEntropy?: (entropies: TokenEntropy[]) => void
 }
 
 /** Chat cap when `stream` is omitted or is streamChatCompletion; tool cap for any other injected stream. */
@@ -153,6 +162,7 @@ interface Attempt {
   model: string
   reasoningEffort?: ReasoningEffort
   extraBody?: Record<string, unknown>
+  topLogprobs?: number
   firstTokenTimeoutMs: number
 }
 
@@ -212,7 +222,9 @@ async function* runAttempt(
     fetchImpl: options.fetchImpl,
     signal: controller.signal,
     headers: chatHeaders(attempt.apiKey),
-    provider: describeProvider(attempt.tier, attempt.apiBaseUrl)
+    provider: describeProvider(attempt.tier, attempt.apiBaseUrl),
+    // Spread only when set, so a viz-off request object (and its JSON body) is unchanged.
+    ...(attempt.topLogprobs !== undefined ? { topLogprobs: attempt.topLogprobs, onTokenEntropy: options.onTokenEntropy } : {})
   }
   const iterator = (options.stream ?? streamChatCompletion)(request)[Symbol.asyncIterator]()
   try {
@@ -318,6 +330,7 @@ export async function* streamWithFallback(options: ChainOptions): AsyncGenerator
               apiKey: '',
               model,
               extraBody: profile.disableThinking ? thinkingOffBody(options.local.backend) : undefined,
+              ...(options.vizEnabled === true && supportsTokenLogprobs(options.local.backend) ? { topLogprobs: VIZ_TOP_LOGPROBS } : {}),
               firstTokenTimeoutMs: options.local.firstTokenTimeoutMs ?? LOCAL_FIRST_TOKEN_TIMEOUT_MS
             },
             options,

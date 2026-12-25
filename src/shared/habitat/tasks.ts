@@ -100,20 +100,49 @@ export type TaskClockIo = {
 }
 
 const DURATION_RE = /(\d+)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?)\b/i
+/** "2 and a half hours" — fractional hour with leading digit. */
+const NUM_AND_HALF_HOURS_RE = /\b(\d+)\s+and\s+a\s+half\s+hours?\b/i
+/** "an hour and a half", "one hour and a half" — 90 minutes. */
+const HOUR_AND_HALF_RE = /\b(?:an?|one)\s+hour\s+and\s+a\s+half\b/i
+/** "a quarter of an hour", "quarter of an hour", "a quarter hour" — 15 minutes. */
+const QUARTER_HOUR_RE = /\b(?:a\s+)?quarter(?:\s+of)?\s+an?\s+hour\b|\b(?:a\s+)?quarter\s+hour\b/i
+/** "half an hour", "a half hour", "half of an hour" — 30 minutes. */
+const HALF_HOUR_RE = /\b(?:a\s+)?half(?:\s+of)?\s+an?\s+hour\b|\b(?:a\s+)?half\s+hour\b/i
 /** "an hour", "a minute", "one hour" — no leading digit. */
 const WORD_DURATION_RE = /\b(an?|one)\s+(seconds?|secs?|minutes?|mins?|hours?|hrs?)\b/i
+/** "a couple of minutes", "a couple hours" — 2 units. */
+const COUPLE_DURATION_RE = /\ba\s+couple(?:\s+of)?\s+(seconds?|secs?|minutes?|mins?|hours?|hrs?)\b/i
 const CLOCK_RE = /\bat\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i
+/**
+ * Imperative paraphrase openers for a schedule (Item 8a): "ping me", "nudge me", "wake me up", "set an alarm".
+ * Anchored at the start (after an optional "hey Ordis," / "could you" / "please") so narrative text such as
+ * "my kids wake me up at 6am" or "the alarm went off at 7am" is never scheduled. Still needs a duration or clock.
+ */
+const PARAPHRASE_SCHEDULE_RE =
+  /^(?:(?:hey\s+)?ordis[,\s]+)?(?:(?:could|can|would|will)\s+you\s+)?(?:please\s+)?(?:(?:ping|nudge|buzz|alert)\s+me|wake\s+me(?:\s+up)?|set\s+(?:an?\s+)?alarm)\b/i
 
-function matchDuration(text: string): { amount: number; unit: string; index: number; length: number } | null {
-  const numeric = DURATION_RE.exec(text)
-  if (numeric) {
-    return { amount: Number(numeric[1]), unit: numeric[2] ?? '', index: numeric.index, length: numeric[0].length }
+function isParaphraseSchedule(text: string): boolean {
+  return PARAPHRASE_SCHEDULE_RE.test(foldApostrophes(text).trim())
+}
+
+type DurationMatch = { amount: number; unit: string; index: number; length: number }
+
+/** Earliest duration phrase in the text (ties: the longest), so "an hour and a half" beats "an hour". */
+function matchDuration(text: string): DurationMatch | null {
+  const found: DurationMatch[] = []
+  const add = (m: RegExpExecArray | null, amount: (m: RegExpExecArray) => number, unit: (m: RegExpExecArray) => string): void => {
+    if (m) found.push({ amount: amount(m), unit: unit(m), index: m.index, length: m[0].length })
   }
-  const word = WORD_DURATION_RE.exec(text)
-  if (word) {
-    return { amount: 1, unit: word[2] ?? '', index: word.index, length: word[0].length }
-  }
-  return null
+  add(NUM_AND_HALF_HOURS_RE.exec(text), (m) => Number(m[1]) * 60 + 30, () => 'minutes')
+  add(HOUR_AND_HALF_RE.exec(text), () => 90, () => 'minutes')
+  add(QUARTER_HOUR_RE.exec(text), () => 15, () => 'minutes')
+  add(HALF_HOUR_RE.exec(text), () => 30, () => 'minutes')
+  add(DURATION_RE.exec(text), (m) => Number(m[1]), (m) => m[2] ?? '')
+  add(WORD_DURATION_RE.exec(text), () => 1, (m) => m[2] ?? '')
+  add(COUPLE_DURATION_RE.exec(text), () => 2, (m) => m[1] ?? '')
+  if (found.length === 0) return null
+  found.sort((a, b) => a.index - b.index || b.length - a.length)
+  return found[0] ?? null
 }
 
 function clean(value: string | undefined): string {
@@ -208,6 +237,31 @@ export function nextClockDue(
     due = zonedWallToEpoch(tomorrow.year, tomorrow.month, tomorrow.day, hour24, minute, timeZone)
   }
   return due
+}
+
+export function tomorrowClockDue(
+  hour24: number,
+  minute: number,
+  now: number,
+  timeZone = HABITAT_TZ
+): number {
+  const parts = zonedParts(now, timeZone)
+  const nextNoon = zonedWallToEpoch(parts.year, parts.month, parts.day, 12, 0, timeZone) + 24 * 60 * 60 * 1000
+  const tomorrow = zonedParts(nextNoon, timeZone)
+  return zonedWallToEpoch(tomorrow.year, tomorrow.month, tomorrow.day, hour24, minute, timeZone)
+}
+
+/** QA round 6 I-1: "the day after tomorrow" is two days out, at the given clock. */
+export function dayAfterTomorrowClockDue(
+  hour24: number,
+  minute: number,
+  now: number,
+  timeZone = HABITAT_TZ
+): number {
+  const parts = zonedParts(now, timeZone)
+  const noonAfter = zonedWallToEpoch(parts.year, parts.month, parts.day, 12, 0, timeZone) + 2 * 24 * 60 * 60 * 1000
+  const day = zonedParts(noonAfter, timeZone)
+  return zonedWallToEpoch(day.year, day.month, day.day, hour24, minute, timeZone)
 }
 
 export function zonedWeekday(instant: number, timeZone = HABITAT_TZ): number {
@@ -318,15 +372,17 @@ function extractPrompt(text: string): string {
   // Trailing (or leftover) text after the duration/clock is the label, e.g. "in 20 minutes check the oven".
   // Schedule scaffolding alone, e.g. "set a timer for 20 minutes", stays unlabeled.
   let remainder = clean(foldApostrophes(text))
-  remainder = remainder.replace(/^(?:please\s+)?(?:set\s+(?:a\s+)?)?(?:timer|reminder)s?(?:\s+for)?\s*/i, '')
-  remainder = remainder.replace(/^(?:please\s+)?(?:remind\s+me)\s*/i, '')
-  remainder = remainder.replace(/^(?:please\s+)?(?:(?:do\s+not|don'?t|never)\s+let\s+me\s+forget(?:\s+to)?)\s*/i, '')
+  remainder = remainder.replace(/^(?:(?:hey\s+)?ordis[,\s]+)?(?:(?:could|can|would|will)\s+you\s+)?(?:please\s+)?/i, '')
+  remainder = remainder.replace(/^(?:set\s+(?:an?\s+)?)?(?:timer|reminder|alarm)s?(?:\s+for)?\s*/i, '')
+  remainder = remainder.replace(/^(?:remind\s+me|(?:ping|nudge|buzz|alert)\s+me|wake\s+me(?:\s+up)?)\s*/i, '')
+  remainder = remainder.replace(/^(?:(?:do\s+not|don'?t|never)\s+let\s+me\s+forget(?:\s+to)?)\s*/i, '')
   return finalizePrompt(remainder)
 }
 
 function taskKind(text: string, clock: boolean): HabitatTaskKind {
   if (isDontLetMeForget(text)) return 'reminder'
   if (/\bremind/i.test(text)) return 'reminder'
+  if (isParaphraseSchedule(text)) return 'reminder'
   if (/\btimer/i.test(text)) return 'timer'
   return clock ? 'reminder' : 'timer'
 }
@@ -406,7 +462,35 @@ export function isRememberCommand(text: string): boolean {
   return /\b(remember that|remember this|note that|don'?t forget)\b/i.test(foldApostrophes(text))
 }
 
+/**
+ * A clock reminder ("remind me ... at 3pm") whose only "forget" is an idiom: "won't forget", "don't forget" as an
+ * aside, or "to not forget <something>". Plain forget/remember commands ("forget that I like tea", "don't forget that
+ * I like tea") have no "remind me" + clock and are unchanged.
+ */
+function isIdiomaticForgetReminder(text: string): boolean {
+  const folded = foldMissingApostrophes(foldApostrophes(text))
+  if (!/\bremind\s+me\b/i.test(folded) || !CLOCK_RE.test(folded)) return false
+  if (/\b(?:forget|cancel|delete|remove|clear)\s+(?:the\s+|my\s+|all\s+)?(?:reminders?|timers?|alarms?)\b/i.test(folded)) return false
+  // QA round 5 M-2: "don't forget to not remind me" declines the reminder.
+  if (/\bforget\s+to\s+not\b|\bnot\s+(?:to\s+)?remind\b/i.test(folded)) return false
+  return /\b(?:won'?t|will\s+not|don'?t|do\s+not|not)\s+forget\b/i.test(folded)
+}
+
+/** QA round 5, corpus #159: "don't forget to buy milk at 3pm" asks for a reminder at 3pm. */
+function isDontForgetClockReminder(text: string): boolean {
+  const folded = foldMissingApostrophes(foldApostrophes(text))
+  if (!CLOCK_RE.test(folded) && !matchDuration(folded)) return false
+  if (/\bforget\s+to\s+not\b|\bnot\s+(?:to\s+)?remind\b/i.test(folded)) return false
+  return /^\s*(?:please\s+)?(?:don'?t|do\s+not|never)\s+forget\s+to\s+\w/i.test(folded)
+}
+
+/** QA round 5 L-2: "dont", "wont", "cant", "doesnt" read as "don't", "won't", "can't", "doesn't". */
+function foldMissingApostrophes(text: string): string {
+  return text.replace(/\b(don|won|can|doesn)t\b/gi, "$1't")
+}
+
 export function looksLikeSchedule(text: string): boolean {
+  text = normalizeScheduleOpeners(text)
   if (
     isCancelQuery(text) ||
     isListQuery(text) ||
@@ -415,8 +499,8 @@ export function looksLikeSchedule(text: string): boolean {
     isRescheduleQuery(text) ||
     isRenameQuery(text) ||
     isRecallQuery(text) ||
-    isForgetQuery(text) ||
-    isRememberCommand(text)
+    (isForgetQuery(text) && !isIdiomaticForgetReminder(text)) ||
+    (isRememberCommand(text) && !isIdiomaticForgetReminder(text) && !isDontForgetClockReminder(text))
   ) {
     return false
   }
@@ -432,6 +516,9 @@ export function looksLikeSchedule(text: string): boolean {
   if (/^(?:please\s+)?(?:remind me\s+)?at\s+\d/i.test(trimmed)) return true
   // "Don't let me forget to call mom in 30 minutes" — a reminder, not a forget command.
   if (isDontLetMeForget(text) && (matchDuration(text) || CLOCK_RE.test(text))) return true
+  if (isDontForgetClockReminder(text)) return true
+  // Paraphrase schedules ("ping me in a quarter of an hour", "wake me up at 7am tomorrow", "set an alarm for 6:30am").
+  if (isParaphraseSchedule(text) && (matchDuration(text) || CLOCK_RE.test(text))) return true
   return false
 }
 
@@ -477,11 +564,187 @@ function parseRecurringSchedule(
   }
 }
 
+/**
+ * Explicit "tomorrow" as a day word for a clock schedule (QA PQE-36 M-1 fix).
+ * Counts "tomorrow" only when it names the day, not when it is part of a label or negated:
+ * - possessive "tomorrow's meeting" is the label, not the day;
+ * - "the day after tomorrow" is two days out (not handled here, left as before 8a);
+ * - "not tomorrow" / "never tomorrow" negates the day.
+ * Returns the text with only those day-word occurrences removed, so labels keep other "tomorrow" words.
+ */
+/** Words that can follow a day-word "tomorrow" and are not a noun it modifies. */
+const NOT_A_MODIFIED_NOUN = new Set([
+  'morning', 'afternoon', 'evening', 'night', 'noon',
+  'about', 'to', 'for', 'at', 'on', 'in', 'of', 'and', 'or', 'but', 'please', 'thanks', 'is', 'today', 'instead',
+  'rather', 'with', 'from', 'by', 'before', 'after', 'until', 'till', 'if', 'when', 'then', 'so', 'ok', 'okay',
+  'not', 'no', 'never', 'because', 'as', 'around',
+  'call', 'remind', 'wake', 'text', 'message', 'email', 'ping', 'alert', 'tell', 'ask', 'buy', 'pick', 'take',
+  'bring', 'send', 'check', 'pay', 'meet', 'go', 'do', 'get', 'book', 'schedule', 'set', 'notify', 'nudge', 'buzz'
+])
+
+// QA round 4: a negation governs "tomorrow" when, in the same comma/sentence segment, it declines or negates the
+// reminder or the action: a negator (don't/do not/never/won't/no need to/no/not/...) followed, with a few words in
+// between, by a reminder/action word (remind, reminder, do, schedule, set, want, need, wake, ...), or "not"/"never"
+// directly before "tomorrow". Negations that do not decline anything ("I don't know", "it's not urgent", "can't wait")
+// do not govern, and neither does a bare "no," correction.
+const DECLINE_NEGATOR =
+  "(?:\\b(?:do\\s+not|never|no\\s+need(?:\\s+to)?|not|nope|nah|cannot|won'?t|will\\s+not|no)|n['\\u2019]t\\b)"
+const DECLINE_TARGET =
+  '(?:remind(?:er|ers)?|do|schedule|set|wake|alert|ping|nudge|buzz|notify|book|tell|call|text|message|bother|disturb|want|need)'
+const NEG_DECLINES_RE = new RegExp(
+  DECLINE_NEGATOR + "(?:\\s+(?!tomorrow\\b)[\\w'-]+){0,3}?\\s+" + DECLINE_TARGET + '\\b',
+  'i'
+)
+const NO_REMINDER_RE = /\bno\s+(?:more\s+)?reminders?\b/i
+// Idioms whose negation does not decline anything. Removed from the segment before the decline check.
+const TOMORROW_NEG_IDIOM_RE =
+  /\b(?:can(?:no|')?t|cannot)\s+wait\b|\bno\s+(?:worries|problem|rush|hurry|big\s+deal)\b|\bnot\s+bad\b|\bnever\s+mind\b|\b(?:do\s+not|don'?t|never)\s+let\s+me\s+forget\b|\b(?:do\s+not|don'?t|won'?t|will\s+not)\s+forget\b|\b(?:do\s+not|don'?t)\s+(?:worry|know)\b|\bnot\s+urgent\b|\bwhy\s+not\b|\bisn'?t\s+it\b/gi
+
+/** True when a negation in the sentence (text before "tomorrow", same sentence) governs that "tomorrow". */
+function negationGovernsTomorrow(sentence: string, question = false): boolean {
+  // Directly on "tomorrow", punctuation allowed between: "not tomorrow", "not, tomorrow", "never, tomorrow".
+  if (/(?:\b(?:not|never)|n['\u2019]t)\s*[,:]?\s*$/i.test(sentence)) return true
+  const parts = sentence.split(/,|\s[\u2014\u2013-]\s|[\u2014\u2013]/)
+  let scope = parts[parts.length - 1] ?? ''
+  if (scope.trim() === '' && parts.length >= 2) {
+    // Trailing comma right before "tomorrow": look only at the comma segment just before it.
+    const prev = (parts[parts.length - 2] ?? '').trim()
+    if (/^(?:not|never)$/i.test(prev)) return true
+    scope = prev
+  }
+  const cleaned = scope.replace(TOMORROW_NEG_IDIOM_RE, ' ')
+  // QA round 5 (Candidate B): a double negation or a question is not a decline.
+  if (DOUBLE_NEGATION_RE.test(sentence)) return false
+  // QA round 6 L-1: a decline phrased as a question ("can/could/would/will you not remind me ...?") is a decline.
+  // Rhetorical questions ("shouldn't you ...?", "do you not want ...?", "why not ...?") keep the question fallback.
+  if (question && !NEGATIVE_QUESTION_DECLINE_RE.test(sentence)) return false
+  return NEG_DECLINES_RE.test(cleaned) || NO_REMINDER_RE.test(cleaned)
+}
+
+const NEGATIVE_QUESTION_DECLINE_RE =
+  /\b(?:can|could|would|will)\s+you\s+(?:(?:please|just)\s+)?not\s+(?:remind|schedule|set|wake|alert|ping|nudge|notify|tell|call|text|message)\b/i
+
+const DOUBLE_NEGATION_RE =
+  /\bnot\s+that\b|\b(?:can'?t|cannot|wouldn'?t|won'?t)\s+say\b|\b(?:don'?t|do\s+not|never|won'?t)\s+not\b|\bnot\s+(?:that\s+)?(?:don'?t|do\s+not)\b/i
+
+/** Words before "tomorrow" that make a following noun phrase a label ("about tomorrow show", "my tomorrow show"). */
+const NOUN_CONTEXT_BEFORE = new Set([
+  'the', 'a', 'an', 'this', 'that', 'these', 'those', 'my', 'your', 'our', 'his', 'her', 'their', 'its', 'about', 'for'
+])
+const TIME_OF_DAY = new Set(['morning', 'afternoon', 'evening', 'night'])
+
+// QA round 6 L-2: self-correction. After a correction marker, the last day named decides the day.
+const CORRECTION_MARKER_RE =
+  /\bactually\b|\bwait\b(?=\s*[,\u2014\u2013-]?\s*(?:today|tonight|tomorrow|make\s+it)\b)|\bscratch\s+that\b|(?<!\bcan'?t\s)\bmake\s+it\b|\binstead\b(?!\s+of\b)|\bcancel\s+(?:tomorrow|today)\b|\bno\s*,\s*(?=today\b)|\?\s*no\b/gi
+const DAY_WORD_RE = /\b(today|tonight|tomorrow)\b/gi
+
+/** 'tomorrow', 'today', or null when there is no correction marker followed by a day word. */
+function correctedDay(folded: string): 'tomorrow' | 'today' | null {
+  let end = -1
+  for (const m of folded.matchAll(CORRECTION_MARKER_RE)) end = (m.index ?? 0) + m[0].length
+  if (end < 0) return null
+  const days = [...folded.slice(end).matchAll(DAY_WORD_RE)]
+  if (days.length === 0) {
+    // "<day> instead": the replacement day comes just before "instead".
+    const beforeInstead = /\b(today|tonight|tomorrow)\s+instead\b(?!\s+of\b)/i.exec(folded)
+    if (!beforeInstead) return null
+    return beforeInstead[1].toLowerCase() === 'tomorrow' ? 'tomorrow' : 'today'
+  }
+  const last = days[days.length - 1]
+  if (last[1].toLowerCase() !== 'tomorrow') return 'today'
+  const before = folded.slice(end, end + (last.index ?? 0))
+  // A declined or rejected "tomorrow" after the marker does not choose tomorrow.
+  if (/\b(?:not|never|skip|scratch|cancel)\s+$/i.test(before) || /\bday\s+after\s+$/i.test(before)) return 'today'
+  return 'tomorrow'
+}
+
+/** QA round 7 I-1: "<day> instead of <day>": the day before "instead of" wins. */
+function insteadOfDay(folded: string): 'tomorrow' | 'today' | null {
+  const m = /\b(today|tonight|tomorrow)\s+instead\s+of\s+(?:today|tonight|tomorrow)\b/i.exec(folded)
+  if (!m) return null
+  return m[1].toLowerCase() === 'tomorrow' ? 'tomorrow' : 'today'
+}
+
+const TOMORROW_WORD_RE = /\btomorrow\b(?!'s\b)/gi
+export function splitExplicitTomorrow(text: string): { tomorrow: boolean; stripped: string; dayAfter?: boolean } {
+  const folded = foldMissingApostrophes(foldApostrophes(text))
+  const corrected = correctedDay(folded) ?? insteadOfDay(folded)
+  if (corrected === 'today') {
+    // Keep the original text, as the declined-reminder path does, so "tomorrow" stays in the label.
+    return { tomorrow: false, stripped: text }
+  }
+  let tomorrow = false
+  let sawDayAfter = false
+  let out = ''
+  let last = 0
+  for (const m of folded.matchAll(TOMORROW_WORD_RE)) {
+    const i = m.index ?? 0
+    const before = folded.slice(0, i)
+    const dayAfter = /\bday\s+after\s+$/i.test(before)
+    if (dayAfter) sawDayAfter = true
+    const negated = /\b(?:not|never)\s+$/i.test(before)
+    // QA round 3 M-1: a negation cancels "tomorrow" only when it governs it, i.e. it applies to the scheduling verb
+    // in the same comma-separated segment ("don't remind me tomorrow", "don't schedule it tomorrow") or directly to
+    // "tomorrow" ("not tomorrow", "not, tomorrow", "never tomorrow"). A negation in an earlier segment split off by a
+    // comma ("I can't wait, remind me ... tomorrow") does not count, nor do idioms (can't wait, no worries, no problem,
+    // no rush, not bad, never mind, don't let me forget). A bare "no," before "tomorrow" is a correction that confirms
+    // the day ("no, tomorrow is fine").
+    const sentence = before.slice(
+      Math.max(before.lastIndexOf('.'), before.lastIndexOf(';'), before.lastIndexOf('!'), before.lastIndexOf('?')) + 1
+    )
+    const negatedInClause = negationGovernsTomorrow(sentence, /\?\s*$/.test(folded))
+    // QA round 5 L-1: "skip tomorrow", "hold off on tomorrow", "scratch tomorrow" reject tomorrow as the day.
+    const skipped = /\b(?:skip|scratch|hold\s+off(?:\s+on)?)\s+$/i.test(before)
+    // QA L-3 / round 3 L-1: "the tomorrow show", "about tomorrow show", "a tomorrow show" - "tomorrow" modifies the
+    // following noun, so it is part of the label. Needs a determiner or "about"/"for" before it and a noun after it.
+    const after = folded.slice(i + m[0].length)
+    const nextWord = /^\s+([a-z][a-z'-]*)/i.exec(after)?.[1]?.toLowerCase()
+    const wordBefore = /([a-z']+)\s+$/i.exec(before)?.[1]?.toLowerCase()
+    const nounContext =
+      (wordBefore !== undefined && NOUN_CONTEXT_BEFORE.has(wordBefore)) ||
+      // QA round 4 I-2: bare "tomorrow show" right after the clock time.
+      /\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\s+$/i.test(before)
+    const afterNext = nextWord === undefined ? '' : after.slice(/^\s+[a-z][a-z'-]*/i.exec(after)![0].length)
+    const timeWordThenNoun =
+      nextWord !== undefined && TIME_OF_DAY.has(nextWord) && /^\s+[a-z]/i.test(afterNext) && !/^\s+(?:please|thanks|ok|okay)\b/i.test(afterNext)
+    const nounModifier =
+      nounContext && nextWord !== undefined && (!NOT_A_MODIFIED_NOUN.has(nextWord) || timeWordThenNoun)
+    if (dayAfter || negated || negatedInClause || nounModifier || skipped) continue
+    tomorrow = true
+    out += folded.slice(last, i) + ' '
+    last = i + m[0].length
+  }
+  out += folded.slice(last)
+  // Keep the original text untouched when nothing was a day word, so labels are byte-identical to before.
+  if (!tomorrow && sawDayAfter) return { tomorrow: false, stripped: text, dayAfter: true }
+  return { tomorrow, stripped: tomorrow ? out : text }
+}
+
+/**
+ * QA round 6 I-2: "set an alarm for 6am", "set a reminder for 4:30pm" and "would you mind reminding me at 4pm"
+ * are read as the existing "at <clock>" / "remind me" forms. Only applied when the text has no "at <clock>".
+ */
+function normalizeScheduleOpeners(text: string): string {
+  let t = text.replace(/\bwould\s+you\s+mind\s+setting\s+(an?\s+(?:alarm|reminder))\b/i, 'set $1')
+  t = t.replace(
+    /\bwould\s+you\s+mind\s+reminding\s+me\b/i,
+    (m) => (m[0] === m[0].toUpperCase() ? 'REMIND ME' : m[0][0] === m[0][0].toUpperCase() ? 'Remind me' : 'remind me')
+  )
+  if (!CLOCK_RE.test(t)) {
+    t = t.replace(
+      /\b(set\s+(?:an?\s+)?(?:alarm|reminder)s?\s+)for\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm)\b)/i,
+      '$1at $2'
+    )
+  }
+  return t
+}
+
 export function parseSchedule(
   text: string,
   now: number,
   timeZone = HABITAT_TZ
 ): { kind: HabitatTaskKind; dueAt: number; prompt: string; recurrence?: HabitatRecurrence } | null {
+  text = normalizeScheduleOpeners(text)
   if (!looksLikeSchedule(text)) return null
   const recurring = parseRecurringSchedule(text, now, timeZone)
   if (recurring) return recurring
@@ -491,13 +754,22 @@ export function parseSchedule(
     const minute = clock[2] ? Number(clock[2]) : 0
     const converted = hour24FromClock(hour, minute, clock[3] ?? 'am')
     if (!converted) return null
-    const dueAt = nextClockDue(converted.hour, converted.minute, now, timeZone)
-    const before = text.slice(0, clock.index)
-    const after = text.slice(clock.index + clock[0].length)
+    const day = splitExplicitTomorrow(text)
+    const explicitTomorrow = day.tomorrow
+    const dueAt = explicitTomorrow
+      ? tomorrowClockDue(converted.hour, converted.minute, now, timeZone)
+      : day.dayAfter
+        ? dayAfterTomorrowClockDue(converted.hour, converted.minute, now, timeZone)
+        : nextClockDue(converted.hour, converted.minute, now, timeZone)
+    const dayText = day.stripped
+    const dayClock = explicitTomorrow ? CLOCK_RE.exec(dayText) : null
+    const before = dayClock ? dayText.slice(0, dayClock.index) : text.slice(0, clock.index)
+    const after = dayClock ? dayText.slice(dayClock.index + dayClock[0].length) : text.slice(clock.index + clock[0].length)
+    const rest = `${before} ${after}`
     return {
       kind: taskKind(text, true),
       dueAt,
-      prompt: extractPrompt(`${before} ${after}`)
+      prompt: extractPrompt(rest)
     }
   }
   const duration = matchDuration(text)

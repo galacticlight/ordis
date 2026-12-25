@@ -1,5 +1,6 @@
 import { ToolCallAccumulator, type OpenAiToolSpec, type ParsedToolCall, type WireMessage } from './toolCalls'
 import { NO_REDIRECT } from './fetchGuard'
+import { parseSseTokenEntropies, type TokenEntropy } from './tokenEntropy'
 
 export type { OpenAiToolSpec, ParsedToolCall, WireMessage } from './toolCalls'
 
@@ -24,6 +25,10 @@ export interface StreamChatOptions {
   toolChoice?: 'auto' | 'none' | 'required'
   /** Backend-specific fields (e.g. local thinking switches). Never overrides model/stream/messages. */
   extraBody?: Record<string, unknown>
+  /** Viz only (vizEnabled + llama.cpp). Absent = request body identical to before. Never sent with tools. */
+  topLogprobs?: number
+  /** Viz only: per-token entropy parsed from the same SSE lines. Never affects the yielded text. */
+  onTokenEntropy?: (entropies: TokenEntropy[]) => void
   fetchImpl?: typeof fetch
   signal?: AbortSignal
 }
@@ -52,9 +57,40 @@ export function chatCompletionsUrl(apiBaseUrl: string): string {
  * Overlay Harbor uses top-level `reasoning_effort` (xAI grok-4.6).
  * Do not send presence_penalty, frequency_penalty, or stop — reasoning models reject them.
  */
+/**
+ * Keys extraBody may not set (QA PQE-36 L-2). extraBody is spread first, so without this it could inject `tools` or
+ * `tool_choice` (the tools guard below only sees options.tools), turn on `logprobs`/`top_logprobs` while viz is off,
+ * or override request fields this function owns. Such keys are dropped from extraBody; backend switches such as
+ * reasoning_effort and chat_template_kwargs still pass through.
+ */
+export const EXTRA_BODY_BLOCKED_KEYS: readonly string[] = [
+  'tools',
+  'tool_choice',
+  'functions',
+  'function_call',
+  'logprobs',
+  'top_logprobs',
+  'model',
+  'stream',
+  'messages',
+  'store',
+  'previous_response_id'
+]
+
+function safeExtraBody(extra: Record<string, unknown> | undefined): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  if (!extra) return out
+  for (const [k, v] of Object.entries(extra)) {
+    // QA round 3 I-1: match case-insensitively and ignore surrounding spaces ('Tools', 'TOOLS', 'tools ').
+    if (EXTRA_BODY_BLOCKED_KEYS.includes(k.trim().toLowerCase())) continue
+    Object.defineProperty(out, k, { value: v, enumerable: true, writable: true, configurable: true })
+  }
+  return out
+}
+
 export function chatCompletionsBody(options: StreamChatOptions): Record<string, unknown> {
   const body: Record<string, unknown> = {
-    ...(options.extraBody ?? {}),
+    ...safeExtraBody(options.extraBody),
     model: options.model,
     stream: true,
     messages: options.messages
@@ -75,6 +111,12 @@ export function chatCompletionsBody(options: StreamChatOptions): Record<string, 
     // `auto` is the default when tools are present; Ollama's /v1/chat/completions lists `tool_choice` as
     // unsupported (docs/api/openai-compatibility.mdx), so only send it when it differs from the default.
     if (options.toolChoice && options.toolChoice !== 'auto') body.tool_choice = options.toolChoice
+  }
+  // Viz opt-in. llama.cpp rejects logprobs with tools + stream (server-common.cpp:1757), so never combine them.
+  const bodyHasTools = Array.isArray(body.tools) && body.tools.length > 0
+  if (options.topLogprobs !== undefined && !(options.tools && options.tools.length > 0) && !bodyHasTools) {
+    body.logprobs = true
+    body.top_logprobs = options.topLogprobs
   }
   return body
 }
@@ -133,6 +175,16 @@ export async function* streamChatCompletion(
     const failure = parseSseError(line)
     if (failure !== null) {
       throw new LlmError(`Vocalizer stream failed: ${failure.slice(0, 240)}`)
+    }
+    if (options.topLogprobs !== undefined && options.onTokenEntropy) {
+      const entropies = parseSseTokenEntropies(line)
+      if (entropies.length > 0) {
+        try {
+          options.onTokenEntropy(entropies)
+        } catch {
+          // Viz must never break a reply.
+        }
+      }
     }
     return parseSseLine(line)
   }

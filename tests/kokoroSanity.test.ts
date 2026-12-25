@@ -11,6 +11,7 @@ import {
   KOKORO_SELF_TEST_PHRASES,
   inspectKokoroOutput,
   kokoroGateKey,
+  kokoroLoadedDtype,
   kokoroReady,
   kokoroSelfTestCachePath,
   preferredKokoroDtype,
@@ -250,6 +251,7 @@ describe('startup self-test and dtype selection', () => {
     const first = await synthesizeKokoro('Operator.')
     expect(first).not.toBeNull()
     expect(loaded.dtype).toBe('fp32')
+    expect(kokoroLoadedDtype()).toBe('fp32')
     expect(loaded.generates.slice(0, 3)).toEqual(KOKORO_SELF_TEST_PHRASES.map((p) => `fp32:${p}`))
     expect(loaded.generates[3]).toBe('fp32:Operator.')
     const cachePath = kokoroSelfTestCachePath(dir)
@@ -314,6 +316,7 @@ describe('startup self-test and dtype selection', () => {
     setKokoroCache(dir, { appVersion: '2.0.0', arch: 'arm64' })
     await synthesizeKokoro('Operator.')
     expect(loaded.dtype).toBe('fp32')
+    expect(kokoroLoadedDtype()).toBe('fp32')
     expect(loaded.generates).toEqual(['fp32:Operator.'])
   })
 
