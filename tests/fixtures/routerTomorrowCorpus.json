@@ -963,6 +963,13 @@
    "label": null,
    "category": "forget guard",
    "unsure": true
+  },
+  {
+   "text": "remind me at 3pm, not — tomorrow",
+   "day": "today",
+   "label": ", not — tomorrow",
+   "category": "r4-req",
+   "unsure": true
   }
  ]
 }
